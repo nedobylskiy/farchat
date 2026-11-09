@@ -15,7 +15,9 @@ npm start
 
 Localhost is a secure context for Web Crypto and service workers. Use a modern browser with Ed25519 and X25519 Web Crypto support. For development, run `npm start` and `npm run dev` in separate terminals; Vite proxies API requests to the server.
 
-Create or unlock a local vault with a password of at least 12 characters. Create a chat and share a single-use invitation. Open it in a separate browser profile, unlock the vault, and select **Join by link**. The inviter must approve the request and share the key. Verify both parties' full **room fingerprints** through an independent channel. The server cannot recover a lost password or identity.
+Create or unlock a local vault with a password of at least 12 characters. Create a chat and share a single-use invitation. Following a link automatically resumes admission after the recipient creates or unlocks the local vault; no second **Join by link** click is needed. This password protects the recipient's device keys and is not a chat password. For manually pasted invitations, use **Join by link**. The inviter must still approve the request and share the key; the recipient sees **Waiting for approval** until then. Verify both parties' full **room fingerprints** through an independent channel. The server cannot recover a lost password or identity.
+
+Pending invitations survive a refresh in the same tab via browser history state; their fragments are removed from the address bar and never sent to the HTTP server. After successful admission or dismissal, that temporary state is cleared. The client encrypts and saves its private room credential **before** submitting a one-time claim. If the reply is lost, unlocking again recovers the pending request through authenticated room access without claiming the link twice. Reopening a consumed link for a room already present in the local vault opens that room instead of replacing its keys. Wrong passwords keep the vault locked and preserve the invitation; expired links produce an explicit error.
 
 ## Messenger interface
 
@@ -147,7 +149,7 @@ The cryptographic and API suites cover dual signatures, hybrid key wrapping, con
 
 The Worker runtime suite additionally checks concurrent invitation claims, persistent rotation and revocation after a runtime restart, nonce replay, encrypted 4 MiB file storage, transient profile loss on restart, emergency deletion, origin enforcement, and request size limits.
 
-The browser suite also checks local chat-name privacy and persistence, stable avatars, mobile list/thread navigation, independent scrolling, composer placement in short viewports, draft isolation between chats, generated nicknames, profile editing and encrypted persistence, temporary profile delivery without plaintext API/database records, profile separation between rooms, checkbox revocation, and stale rotation selections.
+The browser suite also checks local chat-name privacy and persistence, stable avatars, mobile list/thread navigation, independent scrolling, composer placement in short viewports, draft isolation between chats, generated nicknames, profile editing and encrypted persistence, temporary profile delivery without plaintext API/database records, profile separation between rooms, checkbox revocation, stale rotation selections, automatic joining after vault creation/unlocking, same-tab refresh recovery, repeated links, wrong passwords, expired invitations, and recovery when a successful one-time claim loses its HTTP reply.
 
 The browser suite uses independent browser profiles. It tests bidirectional chat, attachments, reloads, missed rotations while offline, delayed revocation, deletion from the encrypted vault, mobile layout, offline application loading, and independent identities across rooms.
 

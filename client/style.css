@@ -1494,3 +1494,33 @@ p {
   text-decoration: underline;
   font-size: 11px;
 }
+.invitation-retry {
+  position: fixed;
+  bottom: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  max-width: calc(100% - 24px);
+  padding: 13px 16px;
+  background: #2a4030;
+  border: 1px solid #709d7055;
+  border-radius: 12px;
+  box-shadow: 0 6px 20px #0004;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 12px;
+}
+.invitation-retry > span {
+  color: #afc9b3;
+}
+.invitation-retry > button {
+  color: #d4ebce;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.invitation-retry > button:last-child {
+  font-weight: 400;
+  color: #9db298;
+  font-size: 10px;
+}

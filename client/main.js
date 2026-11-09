@@ -5,6 +5,12 @@ import * as C from "../shared/crypto.js";
 import * as storage from "./storage.js";
 import { verifyRotation } from "../shared/rotation.js";
 import "./style.css";
+import {
+  readInvitation,
+  rememberInvitation,
+  forgetInvitation,
+  parseInvitation,
+} from "./invitations.js";
 import { Avatar, Icon, roomTitle, memberName } from "./ui.js";
 const html = htm.bind(h);
 let legacyIdentity,
@@ -14,10 +20,8 @@ let legacyIdentity,
   activeRoom = "",
   busy = false;
 let redraw = () => {};
-const incoming = location.hash.startsWith("#invite=")
-  ? location.hash.slice(8)
-  : null;
-if (incoming) history.replaceState(null, "", location.pathname);
+let incoming = readInvitation();
+let joining = false;
 async function save() {
   const durable = {
     rooms: Object.fromEntries(
@@ -26,6 +30,7 @@ async function save() {
         {
           title: r.title || roomTitle(id, r),
           ownProfile: r.ownProfile || null,
+          claiming: Boolean(r.claiming),
           credential: r.credential,
           epoch: r.epoch,
           key: r.key,
@@ -172,6 +177,7 @@ async function poll() {
   const room = activeRoom;
   try {
     const local = state.rooms[room];
+    if (local.claiming) return;
     const { identity: who, account } = local.credential;
     const data = await api(
       "/api/rooms/" + room + "?after=" + (local.cursor || 0),
@@ -374,6 +380,8 @@ function Dialog({ title, drawer = false, onClose, children, error }) {
 function App() {
   const [unlocked, setUnlocked] = useState(false),
     [password, setPassword] = useState(""),
+    [hasVault, setHasVault] = useState(null),
+    [pendingInvite, setPendingInvite] = useState(incoming),
     [error, setError] = useState(""),
     [drafts, setDrafts] = useState({}),
     [link, setLink] = useState(""),
@@ -416,6 +424,29 @@ function App() {
       window.removeEventListener("popstate", pop);
     };
   }, []);
+  useEffect(() => {
+    storage
+      .get()
+      .then((value) => setHasVault(Boolean(value)))
+      .catch(() =>
+        setError(
+          "Local storage is unavailable. Allow this site to store your encrypted vault.",
+        ),
+      );
+  }, []);
+  useEffect(() => {
+    const onHash = () => {
+      const value = readInvitation();
+      if (value) {
+        incoming = value;
+        setPendingInvite(value);
+        setJoinLink(value);
+        if (unlocked) run(() => join(value))();
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [unlocked]);
   redraw = (e) => {
     if (e) setError(e);
     tick((n) => n + 1);
@@ -505,9 +536,16 @@ function App() {
       throw Error("Use a password with at least 12 characters");
     const stored = await storage.get();
     salt = stored ? C.unb64(stored.salt) : C.random(16);
-    vaultKey = await C.passwordKey(password, salt);
+    const candidateKey = await C.passwordKey(password, salt);
     if (stored) {
-      const v = await C.decrypt(vaultKey, stored.box, { vault: 1 });
+      let v;
+      try {
+        v = await C.decrypt(candidateKey, stored.box, { vault: 1 });
+      } catch {
+        throw Error(
+          "Unable to unlock this vault. Check your password and try again.",
+        );
+      }
       legacyIdentity = v.who;
       state = v.state;
       for (const room of Object.values(state.rooms)) {
@@ -521,10 +559,16 @@ function App() {
         room.profiles = {};
       }
     }
+    vaultKey = candidateKey;
     await save();
     setPassword("");
+    setHasVault(true);
     setUnlocked(true);
     activeRoom = Object.keys(state.rooms)[0] || "";
+    if (pendingInvite) {
+      await join(pendingInvite);
+      return;
+    }
     await poll();
   }
   async function create(title) {
@@ -546,34 +590,92 @@ function App() {
     await save();
     await poll();
   }
+  function clearInvitation() {
+    incoming = null;
+    setPendingInvite(null);
+    setJoinLink("");
+    forgetInvitation();
+  }
   async function join(raw) {
-    if (!raw) return;
-    const encoded = raw.includes("#invite=") ? raw.split("#invite=")[1] : raw;
-    const ticket = JSON.parse(
-      new TextDecoder().decode(C.unb64(decodeURIComponent(encoded))),
-    );
-    if (
-      (await C.fingerprint(ticket.pub)) !== ticket.data.issuer ||
-      ticket.data.expires < Date.now() ||
-      !(await C.verify(ticket.pub, ticket.data, ticket.signature))
-    )
-      throw Error("Invalid invitation");
-    const credential =
-      state.rooms[ticket.data.room]?.credential || (await newCredential());
-    const { room } = await api("/api/join", { ticket }, credential);
-    state.rooms[room] = {
-      credential,
-      epoch: ticket.data.epoch,
-      key: null,
-      cursor: 0,
-      messages: [],
-      members: { [ticket.data.issuer]: ticket.pub },
-    };
-    activeRoom = room;
-    setModal(null);
-    showThread();
-    followBottom.current = true;
-    await save();
+    if (!raw || joining) return;
+    joining = true;
+    let room,
+      provisional = false;
+    try {
+      const ticket = await parseInvitation(raw);
+      room = ticket.data.room;
+      let local = state.rooms[room];
+      // A member or a previously admitted pending client must not consume the
+      // one-time link again. Its saved room credential already authorizes GET.
+      if (local && !local.claiming) {
+        clearInvitation();
+        setModal(null);
+        await openRoom(room);
+        return;
+      }
+      if (local?.claiming) {
+        try {
+          await api("/api/rooms/" + room);
+          local.claiming = false;
+          await save();
+          clearInvitation();
+          setModal(null);
+          await openRoom(room);
+          return;
+        } catch (error) {
+          if (error.status !== 403 && error.status !== 404) throw error;
+        }
+      }
+      if (ticket.data.expires <= Date.now()) {
+        clearInvitation();
+        throw Object.assign(
+          Error("This invitation has expired. Ask a member for a new link."),
+          { code: "INVITE_EXPIRED" },
+        );
+      }
+      rememberInvitation(raw);
+      incoming = raw;
+      setPendingInvite(raw);
+      if (!local) {
+        local = {
+          credential: await newCredential(),
+          epoch: ticket.data.epoch,
+          key: null,
+          cursor: 0,
+          messages: [],
+          members: { [ticket.data.issuer]: ticket.pub },
+          claiming: true,
+        };
+        state.rooms[room] = local;
+      }
+      provisional = true;
+      // Save the private credential before claiming. If the reply is lost,
+      // reloading can recover the pending request without spending another link.
+      await save();
+      await api("/api/join", { ticket }, local.credential);
+      local.claiming = false;
+      await save();
+      clearInvitation();
+      setModal(null);
+      await openRoom(room);
+    } catch (error) {
+      if (
+        (provisional || state.rooms[room]?.claiming) &&
+        (error.code === "INVITE_EXPIRED" ||
+          error.status === 400 ||
+          error.status === 403 ||
+          error.status === 409 ||
+          error.status === 410)
+      ) {
+        delete state.rooms[room];
+        if (activeRoom === room) activeRoom = "";
+        await save();
+        clearInvitation();
+      }
+      throw error;
+    } finally {
+      joining = false;
+    }
   }
   async function invite() {
     if (!r.key) throw Error("No key available");
@@ -718,8 +820,7 @@ function App() {
         <span class="eyebrow">A LITTLE SPACE OF YOUR OWN</span>
         <h1>Your conversations.<br />Just between you.</h1>
         <p>
-          Unlock your private messenger. Your keys stay on this device,
-          protected by your password.
+          ${pendingInvite ? "You have a chat invitation. Create or unlock your local vault to continue automatically. This password protects keys on this device; it is not a chat password." : "Unlock your private messenger. Your keys stay on this device, protected by your password."}
         </p>
         ${error && html`<p role="alert" class="error">${error}</p>`}
         <form
@@ -739,7 +840,7 @@ function App() {
             onInput=${(e) => setPassword(e.target.value)}
             required
           /><button class="primary auth-submit" disabled=${working}>
-            ${working ? "Unlocking…" : "Create vault / unlock"}<${Icon}
+            ${working ? "Please wait…" : pendingInvite ? (hasVault ? "Unlock and join chat" : "Create vault and join chat") : hasVault ? "Unlock messenger" : "Create vault / unlock"}<${Icon}
               name="back"
             />
           </button>
@@ -777,6 +878,7 @@ function App() {
         </button>
       </div>`
     }
+    ${pendingInvite && !working && html`<div class="invitation-retry"><span>Your invitation is ready.</span><button onClick=${run(() => join(pendingInvite))}>Continue joining</button><button onClick=${clearInvitation} aria-label="Dismiss invitation">Dismiss</button></div>`}
     <aside class="chat-sidebar" aria-label="Chats">
       <div class="sidebar-header">
         <div>

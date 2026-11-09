@@ -29,8 +29,11 @@ try {
   }
   async function unlock(p) {
     await p.locator("input[type=password]").fill("long test password 123");
-    await p.getByRole("button", { name: "Create vault / unlock" }).click();
+    await p.locator(".auth-submit").click();
     await p.locator(".messenger").waitFor();
+    await p.waitForFunction(
+      () => document.querySelector(".new-chat-button")?.disabled === false,
+    );
     if (
       (await p.locator(".chat-sidebar").isVisible()) &&
       (await p.locator("nav .selected").count())
@@ -121,9 +124,8 @@ try {
     .inputValue();
   await close(a);
   await b.goto(link);
-  await unlock(b);
-  if (app) assert.equal(await app.db.models.account.count(), 1);
-  await b.getByRole("button", { name: "Join by link", exact: true }).click();
+  await b.reload(); // Invitation must survive a refresh while the vault is locked.
+  assert.equal(new URL(b.url()).hash, "");
   const pending = b.waitForResponse(
     async (response) =>
       response.request().method() === "GET" &&
@@ -131,8 +133,13 @@ try {
       (await response.json()).admissionPending === true,
     { timeout: 15000 },
   );
-  await b.getByRole("button", { name: "Join chat", exact: true }).click();
+  await unlock(b);
   await pending;
+  if (app) assert.equal(await app.db.models.account.count(), 2);
+  assert.equal(
+    await b.evaluate(() => history.state?.pendingInvite || null),
+    null,
+  );
   await expect(
     b.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeDisabled();
@@ -187,6 +194,21 @@ try {
   await b.getByRole("textbox", { name: "Chat name" }).fill("Weekend plans");
   await b.getByRole("button", { name: "Save name" }).click();
   await b.getByRole("dialog").waitFor({ state: "hidden" });
+  const joinCountBefore = outgoing.filter((body) =>
+    body.includes('"ticket"'),
+  ).length;
+  await b.goto(link); // Same-document hash navigation must also be handled.
+  await expect(b.locator(".conversation-heading h1")).toHaveText(
+    "Weekend plans",
+  );
+  await expect(
+    b.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
+  await expect.poll(() => new URL(b.url()).hash).toBe("");
+  assert.equal(
+    outgoing.filter((body) => body.includes('"ticket"')).length,
+    joinCountBefore,
+  );
   await a
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Hello, E2E");
@@ -276,7 +298,7 @@ try {
   await b.reload();
   await bob.setOffline(true);
   await b.reload();
-  await b.getByRole("button", { name: "Create vault / unlock" }).waitFor();
+  await b.locator(".auth-submit").waitFor();
   await bob.setOffline(false);
   await unlock(b);
   await b
@@ -354,23 +376,31 @@ try {
   await expect(
     a.getByRole("textbox", { name: "Message", exact: true }),
   ).toHaveValue("Unsent design draft");
-  let rejectedProfile = false;
-  const rejectProfile = async (route) => {
-    const data = route.request().postDataJSON();
-    if (data?.action === "signal" && !rejectedProfile) {
-      rejectedProfile = true;
-      await route.fulfill({
-        status: 403,
-        contentType: "application/json",
-        body: JSON.stringify({ error: "Synthetic profile rejection" }),
-      });
-    } else await route.continue();
-  };
-  await a.route("**/api/rooms/*", rejectProfile);
+  await a.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      const data = init?.body ? JSON.parse(init.body) : null;
+      if (data?.action === "signal") {
+        window.__profileRejected = true;
+        window.fetch = original;
+        return new Response(
+          JSON.stringify({ error: "Synthetic profile rejection" }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return original(input, init);
+    };
+  });
   await a.reload();
   await unlock(a);
-  await expect.poll(() => rejectedProfile).toBe(true);
-  await a.unroute("**/api/rooms/*", rejectProfile);
+  await a
+    .getByRole("button", { name: "Open Weekend plans", exact: true })
+    .click();
+  await expect
+    .poll(() => a.evaluate(() => window.__profileRejected === true), {
+      timeout: 15000,
+    })
+    .toBe(true);
   await expect(
     a.getByRole("button", { name: "Open Weekend plans", exact: true }),
   ).toHaveCount(1);
@@ -437,6 +467,95 @@ try {
   );
   await a.setViewportSize({ width: 390, height: 844 });
   await fit(a);
+  // A pending claim must survive a lost HTTP reply without generating another
+  // private credential or spending the one-time invitation again.
+  await details(a);
+  await a.getByRole("button", { name: /^Invite/ }).click();
+  const secondLink = await a
+    .getByRole("textbox", { name: "Invitation link" })
+    .inputValue();
+  await close(a);
+  await b.getByRole("button", { name: "Lock", exact: true }).click();
+  await b.locator(".auth-submit").waitFor();
+  await b.goto(secondLink);
+  await b.locator("input[type=password]").fill("wrong vault password 123");
+  await b.locator(".auth-submit").click();
+  await b
+    .getByRole("alert")
+    .filter({ hasText: "Check your password" })
+    .waitFor();
+  assert.equal(await b.locator(".messenger").count(), 0);
+  await b.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await original(input, init);
+      if (typeof input === "string" && input === "/api/join" && response.ok) {
+        window.__joinReplyLost = true;
+        window.fetch = original;
+        throw new TypeError("Synthetic lost join reply");
+      }
+      return response;
+    };
+  });
+  await unlock(b);
+  await expect
+    .poll(() => b.evaluate(() => window.__joinReplyLost === true))
+    .toBe(true);
+  await b
+    .getByRole("button", { name: "Continue joining", exact: true })
+    .waitFor();
+  await b.reload();
+  await unlock(b);
+  await expect(
+    b.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeDisabled();
+  await a
+    .getByRole("button", { name: "Review", exact: true })
+    .waitFor({ timeout: 15000 });
+  await details(a);
+  await a
+    .getByRole("button", { name: "Verify fingerprint and share key" })
+    .click();
+  await expect(
+    a.getByRole("button", { name: "Verify fingerprint and share key" }),
+  ).toHaveCount(0);
+  await close(a);
+  await expect(
+    b.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled({ timeout: 15000 });
+  assert.equal(
+    await b.evaluate(() => history.state?.pendingInvite || null),
+    null,
+  );
+  const expiredContext = await browser.newContext(),
+    expiredPage = await expiredContext.newPage();
+  expiredPage.on("pageerror", (e) => errors.push(e.message));
+  const fake = await C.identity(),
+    expiredData = {
+      v: 1,
+      id: C.id(),
+      room: C.id(),
+      issuer: await C.fingerprint(fake.pub),
+      epoch: 1,
+      expires: Date.now() - 1000,
+    };
+  const expiredTicket = {
+    data: expiredData,
+    pub: fake.pub,
+    signature: await C.sign(fake, expiredData),
+  };
+  await expiredPage.goto(
+    origin +
+      "/#invite=" +
+      encodeURIComponent(C.b64(C.enc.encode(JSON.stringify(expiredTicket)))),
+  );
+  await unlock(expiredPage);
+  await expiredPage
+    .getByRole("alert")
+    .filter({ hasText: "invitation has expired" })
+    .waitFor();
+  assert.equal(await expiredPage.locator(".chat-row").count(), 0);
+  await expiredContext.close();
   assert.equal(
     outgoing.some(
       (body) =>
@@ -450,7 +569,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections and isolated room identities",
+    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery and isolated room identities",
   );
 } finally {
   await browser.close();
