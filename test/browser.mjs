@@ -67,9 +67,19 @@ try {
       p.getByRole("textbox", { name: "Message", exact: true }),
     ).toBeEnabled();
   }
-  async function rotate(p, epoch) {
+  async function rotate(p, epoch, excluded = []) {
     await details(p);
     await p.getByRole("button", { name: /^Rotate key/ }).click();
+    const window = p.getByRole("dialog", { name: "Rotate key", exact: true });
+    await window.waitFor();
+    await expect(window.getByRole("checkbox").first()).toBeChecked();
+    await expect(window.locator("input[type=checkbox]:disabled")).toBeChecked();
+    for (const account of excluded)
+      await window.locator(`label[data-member="${account}"] input`).uncheck();
+    await p.screenshot({ path: "/tmp/farchat-rotation.png", fullPage: true });
+    await window
+      .getByRole("button", { name: "Rotate and clear history", exact: true })
+      .click();
     await p
       .getByText("Epoch " + epoch, { exact: true })
       .waitFor({ timeout: 15000 });
@@ -141,6 +151,37 @@ try {
   await expect(
     b.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeEnabled({ timeout: 15000 });
+  await details(a);
+  await a.getByRole("button", { name: /^About me/ }).click();
+  const profileWindow = a.getByRole("dialog", {
+    name: "About me",
+    exact: true,
+  });
+  await profileWindow.waitFor();
+  const generated = await profileWindow
+    .getByRole("textbox", { name: "Nickname", exact: true })
+    .inputValue();
+  assert.match(generated, /^[A-Z][a-z]+ [A-Z][a-z]+$/);
+  await profileWindow
+    .getByRole("textbox", { name: "Nickname", exact: true })
+    .fill("Cosmic Elephant");
+  await profileWindow
+    .getByRole("textbox", { name: "Description", exact: true })
+    .fill("Tea, trails and quiet chats.");
+  await a.screenshot({ path: "/tmp/farchat-profile.png", fullPage: true });
+  await profileWindow
+    .getByRole("button", { name: "Save profile", exact: true })
+    .click();
+  await a.getByRole("dialog", { name: "Chat details" }).waitFor();
+  await close(a);
+  await details(b);
+  await b
+    .getByText("Cosmic Elephant", { exact: true })
+    .waitFor({ timeout: 15000 });
+  await b
+    .getByText("Tea, trails and quiet chats.", { exact: true })
+    .waitFor({ timeout: 15000 });
+  await close(b);
   await details(b);
   await b.getByRole("button", { name: /^Rename chat/ }).click();
   await b.getByRole("textbox", { name: "Chat name" }).fill("Weekend plans");
@@ -154,6 +195,9 @@ try {
     .locator(".bubble p")
     .getByText("Hello, E2E", { exact: true })
     .waitFor({ timeout: 15000 });
+  await expect(
+    b.locator(".message-author").filter({ hasText: "Cosmic Elephant" }),
+  ).toHaveCount(1);
   await b
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Reply received");
@@ -194,16 +238,31 @@ try {
   await expect(b.locator(".conversation-heading h1")).toHaveText(
     "Weekend plans",
   );
-  await bob.setOffline(true);
+  await details(b);
+  await b.getByRole("button", { name: /^Rotate key/ }).click();
   await rotate(a, 2);
+  await b
+    .getByRole("alert")
+    .filter({ hasText: "Room membership or keys changed" })
+    .waitFor({ timeout: 15000 });
+  await expect(
+    b.getByRole("button", { name: "Rotate and clear history", exact: true }),
+  ).toBeDisabled();
+  await b.getByRole("button", { name: "Refresh members", exact: true }).click();
+  await expect(
+    b.getByRole("button", { name: "Rotate and clear history", exact: true }),
+  ).toBeEnabled();
+  await close(b);
+  await bob.setOffline(true);
   await rotate(a, 3);
+  await rotate(a, 4);
   await bob.setOffline(false);
   await b
     .locator(".bubble p")
     .getByText("Hello, E2E", { exact: true })
     .waitFor({ state: "detached" });
   await details(b);
-  await b.getByText("Epoch 3", { exact: true }).waitFor({ timeout: 15000 });
+  await b.getByText("Epoch 4", { exact: true }).waitFor({ timeout: 15000 });
   await close(b);
   await a
     .getByRole("textbox", { name: "Message", exact: true })
@@ -226,13 +285,11 @@ try {
     .waitFor({ timeout: 15000 });
   const revokedAccount = await fingerprint(b);
   await bob.setOffline(true);
-  a.removeAllListeners("dialog");
-  a.once("dialog", (d) => d.accept(revokedAccount));
-  await rotate(a, 4);
+  await rotate(a, 5, [revokedAccount]);
   await bob.setOffline(false);
   await b
     .getByRole("alert")
-    .filter({ hasText: "Access revoked: key rotation, epoch 4" })
+    .filter({ hasText: "Access revoked: key rotation, epoch 5" })
     .waitFor({ timeout: 15000 });
   assert.equal(
     await b.getByRole("textbox", { name: "Message", exact: true }).count(),
@@ -268,6 +325,18 @@ try {
   await create(a, "Design notes");
   const secondRoomAccount = await fingerprint(a);
   assert.notEqual(secondRoomAccount, firstRoomAccount);
+  await details(a);
+  await a.getByRole("button", { name: /^About me/ }).click();
+  assert.notEqual(
+    await a
+      .getByRole("textbox", { name: "Nickname", exact: true })
+      .inputValue(),
+    "Cosmic Elephant",
+  );
+  await expect(
+    a.getByRole("textbox", { name: "Description", exact: true }),
+  ).toHaveValue("");
+  await close(a);
   if (app) assert.equal(await app.db.models.credentialScope.count(), 3);
   const accountCount = app ? await app.db.models.account.count() : null;
   await a
@@ -285,8 +354,26 @@ try {
   await expect(
     a.getByRole("textbox", { name: "Message", exact: true }),
   ).toHaveValue("Unsent design draft");
+  let rejectedProfile = false;
+  const rejectProfile = async (route) => {
+    const data = route.request().postDataJSON();
+    if (data?.action === "signal" && !rejectedProfile) {
+      rejectedProfile = true;
+      await route.fulfill({
+        status: 403,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Synthetic profile rejection" }),
+      });
+    } else await route.continue();
+  };
+  await a.route("**/api/rooms/*", rejectProfile);
   await a.reload();
   await unlock(a);
+  await expect.poll(() => rejectedProfile).toBe(true);
+  await a.unroute("**/api/rooms/*", rejectProfile);
+  await expect(
+    a.getByRole("button", { name: "Open Weekend plans", exact: true }),
+  ).toHaveCount(1);
   await a
     .getByRole("button", { name: "Open Design notes", exact: true })
     .click();
@@ -301,6 +388,22 @@ try {
       .evaluate((el) => el.outerHTML),
     firstAvatar,
   );
+  await details(a);
+  await a.getByRole("button", { name: /^About me/ }).click();
+  await expect(
+    a.getByRole("textbox", { name: "Nickname", exact: true }),
+  ).toHaveValue("Cosmic Elephant");
+  await expect(
+    a.getByRole("textbox", { name: "Description", exact: true }),
+  ).toHaveValue("Tea, trails and quiet chats.");
+  await close(a);
+  if (app) {
+    const stored =
+      JSON.stringify(await app.db.models.event.findAll()) +
+      JSON.stringify(await app.db.models.account.findAll());
+    assert.equal(stored.includes("Cosmic Elephant"), false);
+    assert.equal(stored.includes("Tea, trails and quiet chats."), false);
+  }
   await a.setViewportSize({ width: 390, height: 360 });
   await a.getByRole("button", { name: "Back to chats" }).click();
   await a.locator(".chat-sidebar").waitFor();
@@ -336,14 +439,18 @@ try {
   await fit(a);
   assert.equal(
     outgoing.some(
-      (body) => body.includes("Weekend plans") || body.includes("Design notes"),
+      (body) =>
+        body.includes("Weekend plans") ||
+        body.includes("Design notes") ||
+        body.includes("Cosmic Elephant") ||
+        body.includes("Tea, trails and quiet chats."),
     ),
     false,
-    "chat names must stay out of API requests",
+    "chat names and profile plaintext must stay out of API requests",
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts and isolated room identities",
+    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections and isolated room identities",
   );
 } finally {
   await browser.close();

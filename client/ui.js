@@ -50,6 +50,84 @@ export function roomTitle(id, room) {
   ];
   return adjectives[hash % 16] + " " + nouns[(hash >>> 8) % 16];
 }
+// Room fingerprints are independently random, so generated names are stable,
+// random-looking and unrelated between rooms. They are not identity proofs.
+export function memberName(fingerprint) {
+  const hash = seedHash(fingerprint);
+  const adjectives = [
+    "Smiley",
+    "Happy",
+    "Gentle",
+    "Brave",
+    "Curious",
+    "Sunny",
+    "Sleepy",
+    "Clever",
+    "Cozy",
+    "Merry",
+    "Quiet",
+    "Lively",
+    "Friendly",
+    "Lucky",
+    "Playful",
+    "Swift",
+    "Calm",
+    "Jolly",
+    "Kind",
+    "Bright",
+    "Dreamy",
+    "Bouncy",
+    "Daring",
+    "Witty",
+    "Cheerful",
+    "Mellow",
+    "Nimble",
+    "Peppy",
+    "Shy",
+    "Silly",
+    "Snuggly",
+    "Sparkly",
+  ];
+  const animals = [
+    "Elephant",
+    "Otter",
+    "Panda",
+    "Fox",
+    "Penguin",
+    "Koala",
+    "Dolphin",
+    "Owl",
+    "Badger",
+    "Tiger",
+    "Rabbit",
+    "Lynx",
+    "Seal",
+    "Hedgehog",
+    "Sparrow",
+    "Giraffe",
+    "Alpaca",
+    "Robin",
+    "Turtle",
+    "Capybara",
+    "Lemur",
+    "Falcon",
+    "Deer",
+    "Raccoon",
+    "Bear",
+    "Wombat",
+    "Squirrel",
+    "Gecko",
+    "Puffin",
+    "Meerkat",
+    "Pelican",
+    "Platypus",
+  ];
+  return (
+    adjectives[hash % adjectives.length] +
+    " " +
+    animals[(hash >>> 10) % animals.length]
+  );
+}
 export function Avatar({ seed, small = false }) {
   let hash = seedHash(seed);
   const palettes = [
