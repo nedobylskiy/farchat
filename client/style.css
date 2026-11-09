@@ -1,0 +1,295 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #e8efe8;
+  background: #111c1b;
+  font-synthesis: none;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+button,
+input,
+textarea {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+  border: 1px solid #354a45;
+  border-radius: 8px;
+  padding: 10px 15px;
+  background: #20332f;
+  color: #e8efe8;
+}
+button:hover {
+  background: #304a40;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+input,
+textarea {
+  border: 1px solid #42564e;
+  border-radius: 8px;
+  background: #142420;
+  color: inherit;
+  padding: 13px;
+  min-width: 0;
+}
+input:focus,
+textarea:focus {
+  outline: 2px solid #8ee3b0;
+}
+code {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.layout {
+  display: grid;
+  grid-template-columns: 250px 1fr;
+  min-height: 100dvh;
+}
+aside {
+  padding: 30px 22px;
+  background: #172622;
+  border-right: 1px solid #2b3d35;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.brand {
+  color: #a3e6bc;
+  text-decoration: none;
+  font-size: 27px;
+  font-weight: 700;
+}
+.muted,
+small,
+footer {
+  color: #9eb1a6;
+}
+aside p {
+  font-size: 14px;
+  line-height: 1.7;
+}
+nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 20px 0;
+  flex: 1;
+}
+.selected {
+  border-color: #8ee3b0;
+}
+main {
+  padding: 30px 5vw;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: 100dvh;
+  overflow: auto;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: center;
+  border-bottom: 1px solid #30413a;
+  padding-bottom: 24px;
+}
+header small {
+  font-size: 10px;
+  letter-spacing: 2px;
+}
+h1 {
+  font-size: 28px;
+  margin: 10px 0 0;
+}
+.badge {
+  font-size: 11px;
+  padding: 8px 10px;
+  border: 1px solid #3b5547;
+  border-radius: 20px;
+  color: #a3e6bc;
+  white-space: nowrap;
+}
+.welcome {
+  max-width: 490px;
+  margin: auto;
+  padding: 50px 0;
+}
+.welcome p {
+  color: #a9b9b0;
+  line-height: 1.8;
+}
+.symbol {
+  font-size: 70px;
+  color: #8ee3b0;
+}
+form label {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 25px 0 15px;
+}
+.welcome form button {
+  width: 100%;
+  margin-bottom: 24px;
+}
+.primary {
+  background: #9de5b8;
+  color: #12261a;
+  border: 0;
+  font-weight: 600;
+}
+.primary:hover {
+  background: #baf7cc;
+}
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 20px 0;
+}
+.toolbar span {
+  font-size: 12px;
+  margin-right: auto;
+}
+.toolbar button {
+  font-size: 12px;
+}
+.notice {
+  background: #233d30;
+  padding: 15px;
+  border-radius: 10px;
+  margin-bottom: 15px;
+}
+.notice textarea {
+  display: block;
+  width: 100%;
+  height: 70px;
+  margin: 12px 0;
+}
+details {
+  font-size: 12px;
+  color: #afc0b5;
+}
+details p {
+  overflow-wrap: anywhere;
+}
+.messages {
+  flex: 1;
+  min-height: 230px;
+  overflow: auto;
+  padding: 22px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.empty {
+  text-align: center;
+  color: #81988a;
+  margin: auto;
+}
+article {
+  background: #20342a;
+  padding: 13px 18px;
+  border-radius: 12px;
+  max-width: 80%;
+  align-self: flex-start;
+}
+article.mine {
+  align-self: flex-end;
+  background: #2c4837;
+}
+article p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 7px 0;
+}
+article small {
+  font-size: 10px;
+}
+.composer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.composer > input {
+  flex: 1;
+}
+.attach {
+  cursor: pointer;
+  margin: 0;
+  font-size: 26px;
+}
+.attach input {
+  display: none;
+}
+footer {
+  text-align: center;
+  font-size: 10px;
+  margin-top: 25px;
+  padding-bottom: 10px;
+}
+.error {
+  background: #562d2c;
+  color: #ffd1c7;
+  padding: 14px;
+  border-radius: 8px;
+}
+@media (max-width: 750px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+  aside {
+    padding: 15px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  aside .muted,
+  aside > small,
+  aside > code {
+    display: none;
+  }
+  aside nav {
+    flex-direction: row;
+    overflow: auto;
+    flex: 1 1 100%;
+    margin: 0;
+  }
+  aside button {
+    font-size: 11px;
+    padding: 8px;
+  }
+  main {
+    padding: 20px;
+    max-height: none;
+    min-height: 75dvh;
+  }
+  .badge {
+    display: none;
+  }
+  h1 {
+    font-size: 23px;
+  }
+  article {
+    max-width: 95%;
+  }
+  .composer button {
+    padding: 12px 8px;
+    font-size: 12px;
+  }
+  .composer {
+    position: sticky;
+    bottom: 0;
+    background: #111c1b;
+    padding: 10px 0;
+  }
+}

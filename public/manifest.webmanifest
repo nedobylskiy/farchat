@@ -1,0 +1,16 @@
+{
+  "name": "FarChat",
+  "short_name": "FarChat",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#132322",
+  "theme_color": "#132322",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

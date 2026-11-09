@@ -1,0 +1,34 @@
+{
+  "name": "farchat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build && node scripts/build-sw.js",
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js",
+    "test:browser": "npm run build && node test/browser.mjs"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "^0.5.4",
+    "htm": "^3.1.1",
+    "pg": "^8.16.3",
+    "preact": "^10.27.0",
+    "sequelize": "^6.37.7",
+    "sqlite3": "^6.0.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0",
+    "prettier": "^3.9.10",
+    "vite": "^7.1.0"
+  },
+  "overrides": {
+    "sequelize": {
+      "uuid": "11.1.1"
+    }
+  }
+}
