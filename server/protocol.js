@@ -1,3 +1,4 @@
+import { invitationToken } from "../shared/invitation-token.js";
 import { INVITATION_LIFETIME_MS } from "../shared/policy.js";
 import {
   verify,
@@ -6,6 +7,7 @@ import {
   id,
   unb64,
   enc,
+  canonical,
 } from "../shared/crypto.js";
 export const fail = (status, message) => {
   throw Object.assign(new Error(message), { status });
@@ -70,6 +72,21 @@ export function createProtocol({ store, adminToken, signals }) {
         await t.updateRoom(room.id, { destroyed: true, epoch: room.epoch + 1 });
         return { ok: true };
       }
+      if (url.pathname === "/api/invitations/resolve" && method === "POST") {
+        const token = body?.token;
+        if (typeof token !== "string" || !/^[-_A-Za-z0-9]{43}$/.test(token))
+          fail(400, "Invalid invitation token");
+        const mapping = await t.getInviteToken(token),
+          invite = mapping ? await t.getInvite(mapping.invite) : null;
+        if (!invite || (await invitationToken(invite.ticket)) !== token)
+          fail(
+            404,
+            "Invitation unavailable. It may have been revoked; ask a member for a new link.",
+          );
+        // Resolving public signed metadata never consumes the capability. Used
+        // and expired tickets remain resolvable; admission still enforces both.
+        return { ticket: invite.ticket };
+      }
       let auth;
       try {
         auth = JSON.parse(
@@ -120,7 +137,7 @@ export function createProtocol({ store, adminToken, signals }) {
           !invite ||
           invite.used ||
           Number(invite.expires) < Date.now() ||
-          JSON.stringify(invite.ticket) !== JSON.stringify(body.ticket)
+          canonical(invite.ticket) !== canonical(body.ticket)
         )
           fail(403, "Invitation expired or already used");
         const room = await t.getRoom(invite.room);
@@ -255,6 +272,8 @@ export function createProtocol({ store, adminToken, signals }) {
           d = ticket?.data;
         if (
           !d ||
+          JSON.stringify(ticket).length > 30000 ||
+          (await fingerprint(ticket.pub)) !== me ||
           d.v !== 1 ||
           d.room !== room.id ||
           d.issuer !== me ||
@@ -267,14 +286,16 @@ export function createProtocol({ store, adminToken, signals }) {
           !(await verify(account.pub, d, ticket.signature))
         )
           fail(400, "Invalid invitation");
+        const token = await invitationToken(ticket);
         await t.addInvite({
+          token,
           id: d.id,
           room: room.id,
           issuer: me,
           expires: d.expires,
           ticket,
         });
-        return { ok: true };
+        return { ok: true, token };
       }
       if (body.action === "approve") {
         const p = await t.getPending(body.pending);

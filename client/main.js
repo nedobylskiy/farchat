@@ -1,3 +1,4 @@
+import { invitationToken } from "../shared/invitation-token.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import htm from "htm";
@@ -12,6 +13,7 @@ import {
   rememberInvitation,
   forgetInvitation,
   parseInvitation,
+  shortInvitationToken,
 } from "./invitations.js";
 import { Avatar, Icon, roomTitle, memberName } from "./ui.js";
 const html = htm.bind(h);
@@ -23,7 +25,7 @@ let legacyIdentity,
   busy = false;
 let redraw = () => {};
 let incoming = readInvitation();
-let joining = false;
+let joining = null;
 async function save() {
   const durable = {
     rooms: Object.fromEntries(
@@ -33,6 +35,7 @@ async function save() {
           title: r.title || roomTitle(id, r),
           ownProfile: r.ownProfile || null,
           claiming: Boolean(r.claiming),
+          inviteTokens: r.inviteTokens || [],
           credential: r.credential,
           epoch: r.epoch,
           key: r.key,
@@ -461,6 +464,7 @@ function App() {
     [copied, setCopied] = useState(false),
     [showJump, setShowJump] = useState(false),
     [, tick] = useState(0);
+  const pendingRuns = useRef(0);
   const messageList = useRef(),
     composerInput = useRef(),
     followBottom = useRef(true),
@@ -514,6 +518,7 @@ function App() {
     tick((n) => n + 1);
   };
   const run = (fn) => async () => {
+    pendingRuns.current++;
     setWorking(true);
     setError("");
     try {
@@ -522,7 +527,8 @@ function App() {
     } catch (e) {
       setError(e.message);
     } finally {
-      setWorking(false);
+      pendingRuns.current--;
+      setWorking(pendingRuns.current > 0);
     }
   };
   useEffect(() => {
@@ -578,7 +584,11 @@ function App() {
   function showThread() {
     setMobileThread(true);
     if (matchMedia("(max-width: 760px)").matches && !history.state?.chat)
-      history.pushState({ chat: true }, "", location.pathname);
+      history.pushState(
+        { ...history.state, chat: true },
+        "",
+        location.pathname,
+      );
   }
   async function openRoom(id) {
     activeRoom = id;
@@ -652,52 +662,83 @@ function App() {
     await save();
     await poll();
   }
-  function clearInvitation() {
+  function clearInvitation(expected) {
+    if (typeof expected === "string" && incoming && incoming !== expected)
+      return;
     incoming = null;
     setPendingInvite(null);
     setJoinLink("");
     forgetInvitation();
   }
   async function join(raw) {
-    if (!raw || joining) return;
-    joining = true;
+    if (!raw) return;
+    if (typeof raw !== "string" || raw.length > 65536)
+      throw Error("Invalid invitation link.");
+    incoming = raw;
+    rememberInvitation(raw);
+    setPendingInvite(raw);
+    if (joining) {
+      await joining;
+      if (incoming && incoming !== raw) return;
+      return join(raw);
+    }
+    let finish;
+    joining = new Promise((resolve) => {
+      finish = resolve;
+    });
     let room,
       provisional = false;
     try {
-      const ticket = await parseInvitation(raw);
-      room = ticket.data.room;
-      let local = state.rooms[room];
-      // A member or a previously admitted pending client must not consume the
-      // one-time link again. Its saved room credential already authorizes GET.
-      if (local && !local.claiming) {
-        clearInvitation();
-        setModal(null);
-        await openRoom(room);
-        return;
-      }
-      if (local?.claiming) {
-        try {
-          await api("/api/rooms/" + room);
+      const token = shortInvitationToken(raw);
+      const cached =
+        token &&
+        Object.entries(state.rooms).find(([, local]) =>
+          local.inviteTokens?.includes(token),
+        );
+      const recover = async (id) => {
+        const local = state.rooms[id];
+        if (!local) return false;
+        if (local.claiming) {
+          try {
+            await api("/api/rooms/" + id);
+          } catch (error) {
+            if (error.status === 403 || error.status === 404) return false;
+            throw error;
+          }
           local.claiming = false;
           await save();
-          clearInvitation();
-          setModal(null);
-          await openRoom(room);
-          return;
-        } catch (error) {
-          if (error.status !== 403 && error.status !== 404) throw error;
         }
+        clearInvitation(raw);
+        setModal(null);
+        setError("");
+        await openRoom(id);
+        return true;
+      };
+      if (cached) {
+        room = cached[0];
+        if (await recover(room)) return;
       }
+      const ticket = await parseInvitation(
+        raw,
+        async (token) =>
+          (await api("/api/invitations/resolve", { token })).ticket,
+      );
+      room = ticket.data.room;
+      let local = state.rooms[room];
+      if (local && token && !cached) {
+        local.inviteTokens = [
+          ...new Set([...(local.inviteTokens || []), token]),
+        ];
+        await save();
+      }
+      if (!cached && (await recover(room))) return;
       if (ticket.data.expires <= Date.now()) {
-        clearInvitation();
+        clearInvitation(raw);
         throw Object.assign(
           Error("This invitation has expired. Ask a member for a new link."),
           { code: "INVITE_EXPIRED" },
         );
       }
-      rememberInvitation(raw);
-      incoming = raw;
-      setPendingInvite(raw);
       if (!local) {
         local = {
           credential: await newCredential(),
@@ -710,6 +751,10 @@ function App() {
         };
         state.rooms[room] = local;
       }
+      const digest = await invitationToken(ticket);
+      local.inviteTokens = [
+        ...new Set([...(local.inviteTokens || []), digest]),
+      ];
       provisional = true;
       // Save the private credential before claiming. If the reply is lost,
       // reloading can recover the pending request without spending another link.
@@ -717,8 +762,9 @@ function App() {
       await api("/api/join", { ticket }, local.credential);
       local.claiming = false;
       await save();
-      clearInvitation();
+      clearInvitation(raw);
       setModal(null);
+      setError("");
       await openRoom(room);
     } catch (error) {
       if (
@@ -726,17 +772,19 @@ function App() {
         (error.code === "INVITE_EXPIRED" ||
           error.status === 400 ||
           error.status === 403 ||
+          error.status === 404 ||
           error.status === 409 ||
           error.status === 410)
       ) {
         delete state.rooms[room];
         if (activeRoom === room) activeRoom = "";
         await save();
-        clearInvitation();
+        clearInvitation(raw);
       }
       throw error;
     } finally {
-      joining = false;
+      joining = null;
+      finish();
     }
   }
   async function invite() {
@@ -750,12 +798,18 @@ function App() {
       expires: Date.now() + INVITATION_LIFETIME_MS,
     };
     const ticket = { data, pub: who.pub, signature: await C.sign(who, data) };
-    await api("/api/rooms/" + activeRoom, { action: "invite", ticket });
-    setLink(
-      location.origin +
-        "/#invite=" +
-        encodeURIComponent(C.b64(C.enc.encode(JSON.stringify(ticket)))),
-    );
+    const token = await invitationToken(ticket);
+    const result = await api("/api/rooms/" + activeRoom, {
+      action: "invite",
+      ticket,
+    });
+    if (result.token !== token)
+      throw Error(
+        "The server could not create a verified short invitation. Update the server and try again.",
+      );
+    r.inviteTokens = [...new Set([...(r.inviteTokens || []), token])];
+    await save();
+    setLink(location.origin + "/#i=" + token);
     setMenuOpen(false);
     setCopied(false);
     setModal("invite");

@@ -66,5 +66,6 @@ test("seven-day invitations, withdrawal, secure leave, rekey, readmission and cl
   });
   assert.equal(await app.db.models.member.count(), 0);
   assert.equal(await app.db.models.event.count(), 0);
+  assert.equal(await app.db.models.inviteToken.count(), 0);
   assert.equal((await app.db.models.room.findByPk(room)).destroyed, true);
 });

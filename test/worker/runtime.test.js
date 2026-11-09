@@ -404,3 +404,43 @@ test("Workers runtime: seven-day invitations and secure departure lifecycle", as
   assert.equal((await f.request(f.owner, f.path)).body.left, true);
   assert.equal((await f.request(f.guest, f.path)).body.left, true);
 });
+
+test("Workers runtime: short invitation resolution is persistent, read-only and revoked with the room", async (t) => {
+  const f = await fixture(t),
+    ticket = await f.invite();
+  const { invitationToken } = await import("../../shared/invitation-token.js");
+  const token = await invitationToken(ticket);
+  assert.deepEqual(
+    (await f.request(null, "/api/invitations/resolve", { token })).body,
+    { ticket },
+  );
+  await f.restart();
+  assert.deepEqual(
+    (await f.request(null, "/api/invitations/resolve", { token })).body,
+    { ticket },
+  );
+  const claims = await Promise.all([
+    f.request(f.guest, "/api/join", { ticket }),
+    f.request(f.outsider, "/api/join", { ticket }),
+  ]);
+  assert.deepEqual(claims.map((r) => r.status).sort(), [200, 403]);
+  assert.equal(
+    (await f.request(null, "/api/invitations/resolve", { token })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await f.request(
+        null,
+        "/api/admin/compromise",
+        { room: f.room },
+        { headers: { Authorization: "Bearer test-admin" } },
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await f.request(null, "/api/invitations/resolve", { token })).status,
+    404,
+  );
+});

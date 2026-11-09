@@ -12,6 +12,8 @@ export function createSQLiteStore(storage) {
     "CREATE INDEX IF NOT EXISTS members_account ON members(account)",
     "CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, room TEXT NOT NULL, issuer TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, ticket TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS invites_room ON invites(room)",
+    "CREATE TABLE IF NOT EXISTS invite_tokens(token TEXT PRIMARY KEY,invite TEXT UNIQUE NOT NULL,room TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS invite_tokens_room ON invite_tokens(room)",
     "CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, room TEXT NOT NULL, account TEXT NOT NULL, issuer TEXT NOT NULL, ticket TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS pending_room ON pending(room,issuer)",
     "CREATE TABLE IF NOT EXISTS revocations (room TEXT NOT NULL, account TEXT NOT NULL, notice TEXT NOT NULL, PRIMARY KEY(room,account))",
@@ -152,8 +154,10 @@ export function createSQLiteStore(storage) {
           id
             ? hydrate(one("SELECT * FROM invites WHERE id=?", id), "ticket")
             : null,
+        getInviteToken: (token) =>
+          one("SELECT * FROM invite_tokens WHERE token=?", token),
         addInvite: (d) =>
-          stage(() =>
+          stage(() => {
             sql.exec(
               "INSERT INTO invites(id,room,issuer,expires,ticket) VALUES(?,?,?,?,?)",
               d.id,
@@ -161,12 +165,21 @@ export function createSQLiteStore(storage) {
               d.issuer,
               d.expires,
               putBlob(d.ticket),
-            ),
-          ),
+            );
+            sql.exec(
+              "INSERT INTO invite_tokens(token,invite,room) VALUES(?,?,?)",
+              d.token,
+              d.id,
+              d.room,
+            );
+          }),
         useInvite: (id) =>
           stage(() => sql.exec("UPDATE invites SET used=1 WHERE id=?", id)),
         deleteInvites: (room) =>
-          stage(() => remove("invites", "room=?", [room], "ticket")),
+          stage(() => {
+            sql.exec("DELETE FROM invite_tokens WHERE room=?", room);
+            remove("invites", "room=?", [room], "ticket");
+          }),
         getPending: (id) =>
           id
             ? hydrate(one("SELECT * FROM pending WHERE id=?", id), "ticket")

@@ -29,6 +29,15 @@ export async function createSequelizeStore({ database, storage }) {
     used: { type: DataTypes.BOOLEAN, defaultValue: false },
     ticket: DataTypes.JSON,
   });
+  const InviteToken = db.define(
+    "inviteToken",
+    {
+      token: { type: DataTypes.STRING, primaryKey: true },
+      invite: { type: DataTypes.STRING, unique: true, allowNull: false },
+      room: { type: DataTypes.STRING, allowNull: false },
+    },
+    { indexes: [{ fields: ["room"] }] },
+  );
   const Pending = db.define("pending", {
     id: { type: DataTypes.STRING, primaryKey: true },
     room: DataTypes.STRING,
@@ -130,11 +139,21 @@ export async function createSequelizeStore({ database, storage }) {
                     }),
                   )
                 : null,
-            addInvite: (data) => Invite.create(data, options),
+            getInviteToken: async (token) =>
+              plain(await InviteToken.findByPk(token, options)),
+            addInvite: async (data) => {
+              await Invite.create(data, options);
+              await InviteToken.create(
+                { token: data.token, invite: data.id, room: data.room },
+                options,
+              );
+            },
             useInvite: (id) =>
               Invite.update({ used: true }, { where: { id }, ...options }),
-            deleteInvites: (room) =>
-              Invite.destroy({ where: { room }, ...options }),
+            deleteInvites: async (room) => {
+              await InviteToken.destroy({ where: { room }, ...options });
+              await Invite.destroy({ where: { room }, ...options });
+            },
             getPending: async (id) =>
               id
                 ? plain(

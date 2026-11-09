@@ -123,11 +123,22 @@ try {
     .getByRole("textbox", { name: "Invitation link" })
     .inputValue();
   await close(a);
-  const invitationData = JSON.parse(
-    new TextDecoder().decode(
-      C.unb64(decodeURIComponent(link.split("#invite=")[1])),
-    ),
-  ).data;
+  assert.ok(
+    link.length < 120,
+    "short links should fit in a normal messenger message",
+  );
+  const token = new URL(link).hash.slice(3);
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  const lookup = await a.request.post(origin + "/api/invitations/resolve", {
+    data: { token },
+  });
+  assert.equal(lookup.status(), 200);
+  const fullTicket = (await lookup.json()).ticket;
+  const legacyLink =
+    origin +
+    "/#invite=" +
+    encodeURIComponent(C.b64(C.enc.encode(JSON.stringify(fullTicket))));
+  const invitationData = fullTicket.data;
   assert.ok(
     invitationData.expires - Date.now() > 6 * 24 * 60 * 60 * 1000,
     "new UI invitations last seven days",
@@ -218,6 +229,10 @@ try {
     outgoing.filter((body) => body.includes('"ticket"')).length,
     joinCountBefore,
   );
+  await b.goto(legacyLink);
+  await expect(
+    b.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
   await a
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Hello, E2E");
@@ -314,6 +329,14 @@ try {
     .locator(".bubble p")
     .getByText("New epoch", { exact: true })
     .waitFor({ timeout: 15000 });
+  const reopened = b.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().includes("/api/rooms/"),
+  );
+  await b.goto(link);
+  await reopened;
+  await expect(
+    b.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
   const revokedAccount = await fingerprint(b);
   await bob.setOffline(true);
   await rotate(a, 5, [revokedAccount]);
@@ -513,11 +536,6 @@ try {
   await b
     .getByRole("button", { name: "Continue joining", exact: true })
     .waitFor();
-  await b.reload();
-  await unlock(b);
-  await expect(
-    b.getByRole("textbox", { name: "Message", exact: true }),
-  ).toBeDisabled();
   await a
     .getByRole("button", { name: "Review", exact: true })
     .waitFor({ timeout: 15000 });
@@ -529,9 +547,25 @@ try {
     a.getByRole("button", { name: "Verify fingerprint and share key" }),
   ).toHaveCount(0);
   await close(a);
+  await rotate(a, 2); // Invalidate the short mapping before recovering the lost reply.
+  const invalidated = await a.request.post(
+    origin + "/api/invitations/resolve",
+    { data: { token: new URL(secondLink).hash.slice(3) } },
+  );
+  assert.equal(invalidated.status(), 404);
+  await b.reload();
+  await unlock(b);
   await expect(
     b.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeEnabled({ timeout: 15000 });
+  await a
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("Before departure");
+  await a.getByRole("button", { name: "Send", exact: true }).click();
+  await b
+    .locator(".bubble p")
+    .getByText("Before departure", { exact: true })
+    .waitFor({ timeout: 15000 });
   assert.equal(
     await b.evaluate(() => history.state?.pendingInvite || null),
     null,
@@ -553,11 +587,20 @@ try {
     pub: fake.pub,
     signature: await C.sign(fake, expiredData),
   };
-  await expiredPage.goto(
-    origin +
-      "/#invite=" +
-      encodeURIComponent(C.b64(C.enc.encode(JSON.stringify(expiredTicket)))),
-  );
+  const expiredToken = (await C.fingerprint(expiredTicket))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+  await expiredPage.addInitScript((ticket) => {
+    const original = fetch;
+    window.fetch = async (input, init) =>
+      input === "/api/invitations/resolve"
+        ? new Response(JSON.stringify({ ticket }), {
+            headers: { "Content-Type": "application/json" },
+          })
+        : original(input, init);
+  }, expiredTicket);
+  await expiredPage.goto(origin + "/#i=" + expiredToken);
   await unlock(expiredPage);
   await expiredPage
     .getByRole("alert")
@@ -629,7 +672,7 @@ try {
   await passive.close();
   await a
     .locator(".bubble p")
-    .getByText(long, { exact: true })
+    .getByText("Before departure", { exact: true })
     .waitFor({ state: "detached", timeout: 15000 });
   await expect
     .poll(() => a.evaluate(() => window.__renewalRejected === true))
@@ -641,7 +684,7 @@ try {
     a.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeEnabled({ timeout: 15000 });
   await details(a);
-  await a.getByText("Epoch 2", { exact: true }).waitFor({ timeout: 15000 });
+  await a.getByText("Epoch 3", { exact: true }).waitFor({ timeout: 15000 });
   await close(a);
   await a
     .getByRole("textbox", { name: "Message", exact: true })

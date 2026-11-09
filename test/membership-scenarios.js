@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import * as C from "../shared/crypto.js";
 import { INVITATION_LIFETIME_MS } from "../shared/policy.js";
+import { invitationToken } from "../shared/invitation-token.js";
 import { verifyDeparture } from "../shared/departure.js";
 // Run the same lifecycle against Sequelize HTTP and the actual Workers runtime.
 export async function membershipScenario({
@@ -68,6 +69,26 @@ export async function membershipScenario({
     "seven-day invitations must be accepted",
   );
   assert.equal(
+    weekly.response.body.token,
+    await invitationToken(weekly.ticket),
+  );
+  for (let n = 0; n < 2; n++) {
+    const resolved = await request(null, "/api/invitations/resolve", {
+      token: weekly.response.body.token,
+    });
+    assert.equal(resolved.status, 200);
+    assert.deepEqual(resolved.body, { ticket: weekly.ticket });
+  }
+  assert.equal(
+    (await request(null, "/api/invitations/resolve", { token: "bad" })).status,
+    400,
+  );
+  assert.equal(
+    (await request(null, "/api/invitations/resolve", { token: "A".repeat(43) }))
+      .status,
+    404,
+  );
+  assert.equal(
     (await ticket(owner, Date.now() + INVITATION_LIFETIME_MS + 120000)).response
       .status,
     400,
@@ -82,6 +103,15 @@ export async function membershipScenario({
     (await request(guest, "/api/join", { ticket: weekly.ticket })).status,
     403,
     "seven-day links remain single-use",
+  );
+  assert.equal(
+    (
+      await request(null, "/api/invitations/resolve", {
+        token: weekly.response.body.token,
+      })
+    ).status,
+    200,
+    "resolving a spent ticket reveals no key and does not reopen admission",
   );
   assert.equal(
     (
@@ -128,6 +158,15 @@ export async function membershipScenario({
   );
   const oldInvite = await ticket(owner, Date.now() + INVITATION_LIFETIME_MS);
   const departure = await leave(guest);
+  assert.equal(
+    (
+      await request(null, "/api/invitations/resolve", {
+        token: oldInvite.response.body.token,
+      })
+    ).status,
+    404,
+    "departure removes short token mappings",
+  );
   assert.equal((await request(guest, path)).body.left, true);
   assert.equal(
     (
