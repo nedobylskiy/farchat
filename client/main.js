@@ -1,10 +1,11 @@
 import { h, render } from "preact";
-import { useState, useEffect } from "preact/hooks";
+import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import htm from "htm";
 import * as C from "../shared/crypto.js";
 import * as storage from "./storage.js";
 import { verifyRotation } from "../shared/rotation.js";
 import "./style.css";
+import { Avatar, Icon, roomTitle } from "./ui.js";
 const html = htm.bind(h);
 let legacyIdentity,
   vaultKey,
@@ -23,6 +24,7 @@ async function save() {
       Object.entries(state.rooms).map(([id, r]) => [
         id,
         {
+          title: r.title || roomTitle(id, r),
           credential: r.credential,
           epoch: r.epoch,
           key: r.key,
@@ -93,20 +95,24 @@ async function envelope(room, epoch, to, pub, key) {
   const box = await C.wrap(pub, key, context);
   return { context, box, signature: await C.sign(who, { context, box }) };
 }
-async function send(type, value, signal = false) {
-  const r = state.rooms[activeRoom];
+async function send(type, value, signal = false, room = activeRoom) {
+  const r = state.rooms[room];
   const { identity: who, account } = r?.credential || {};
   if (!r?.key) throw Error("Waiting for a key");
   const context = {
     v: 1,
-    room: activeRoom,
+    room,
     epoch: r.epoch,
     from: account,
     id: C.id(),
     type,
   };
-  const box = await C.encrypt(C.unb64(r.key), value, context);
-  await api("/api/rooms/" + activeRoom, {
+  const box = await C.encrypt(
+    C.unb64(r.key),
+    { ...value, sentAt: Date.now() },
+    context,
+  );
+  await api("/api/rooms/" + room, {
     action: signal ? "signal" : "send",
     message: { context, box, signature: await C.sign(who, { context, box }) },
   });
@@ -262,14 +268,81 @@ async function poll() {
     busy = false;
   }
 }
+function Dialog({ title, drawer = false, onClose, children, error }) {
+  const ref = useRef();
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return html`<dialog
+    ref=${ref}
+    class=${drawer ? "dialog details-drawer" : "dialog"}
+    aria-label=${title}
+    onClose=${onClose}
+    onClick=${(e) => {
+      if (e.target === e.currentTarget) {
+        const box = e.currentTarget.getBoundingClientRect();
+        if (
+          e.clientX < box.left ||
+          e.clientX > box.right ||
+          e.clientY < box.top ||
+          e.clientY > box.bottom
+        )
+          onClose();
+      }
+    }}
+  >
+    <div class="dialog-header">
+      <h2>${title}</h2>
+      <button class="icon-button" aria-label="Close dialog" onClick=${onClose}>
+        <${Icon} name="close" />
+      </button>
+    </div>
+    ${error && html`<p role="alert" class="error">${error}</p>`}${children}
+  </dialog>`;
+}
 function App() {
   const [unlocked, setUnlocked] = useState(false),
     [password, setPassword] = useState(""),
     [error, setError] = useState(""),
-    [text, setText] = useState(""),
+    [drafts, setDrafts] = useState({}),
     [link, setLink] = useState(""),
     [working, setWorking] = useState(false),
+    [search, setSearch] = useState(""),
+    [mobileThread, setMobileThread] = useState(false),
+    [menuOpen, setMenuOpen] = useState(false),
+    [modal, setModal] = useState(null),
+    [name, setName] = useState(""),
+    [joinLink, setJoinLink] = useState(incoming || ""),
+    [copied, setCopied] = useState(false),
+    [showJump, setShowJump] = useState(false),
     [, tick] = useState(0);
+  const messageList = useRef(),
+    composerInput = useRef(),
+    followBottom = useRef(true),
+    previousRoom = useRef("");
+  const text = drafts[activeRoom] || "";
+  const setText = (value) =>
+    setDrafts((previous) => ({ ...previous, [activeRoom]: value }));
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const resize = () =>
+      document.documentElement.style.setProperty(
+        "--app-height",
+        `${viewport?.height || window.innerHeight}px`,
+      );
+    resize();
+    window.addEventListener("resize", resize);
+    viewport?.addEventListener("resize", resize);
+    const pop = (e) => setMobileThread(Boolean(e.state?.chat));
+    window.addEventListener("popstate", pop);
+    return () => {
+      window.removeEventListener("resize", resize);
+      viewport?.removeEventListener("resize", resize);
+      window.removeEventListener("popstate", pop);
+    };
+  }, []);
   redraw = (e) => {
     if (e) setError(e);
     tick((n) => n + 1);
@@ -293,6 +366,57 @@ function App() {
   }, [unlocked]);
   const r = state.rooms[activeRoom];
   const { identity: who, account } = r?.credential || {};
+  useLayoutEffect(() => {
+    const input = composerInput.current;
+    if (input) {
+      input.style.height = "auto";
+      input.style.height = Math.min(input.scrollHeight, 130) + "px";
+    }
+    const list = messageList.current;
+    if (list && (followBottom.current || previousRoom.current !== activeRoom)) {
+      list.scrollTop = list.scrollHeight;
+      followBottom.current = true;
+      setShowJump(false);
+    }
+    previousRoom.current = activeRoom;
+  }, [activeRoom, r?.messages.length, mobileThread, unlocked, text]);
+  useEffect(() => {
+    if (!r) {
+      setMenuOpen(false);
+      setModal(null);
+      setDrafts((previous) =>
+        Object.fromEntries(
+          Object.entries(previous).filter(([id]) => state.rooms[id]),
+        ),
+      );
+      setMobileThread(false);
+    }
+  }, [Boolean(r)]);
+  function openModal(type) {
+    setError("");
+    setMenuOpen(false);
+    setCopied(false);
+    setName(type === "rename" ? roomTitle(activeRoom, r) : "");
+    setModal(type);
+  }
+  function showThread() {
+    setMobileThread(true);
+    if (matchMedia("(max-width: 760px)").matches && !history.state?.chat)
+      history.pushState({ chat: true }, "", location.pathname);
+  }
+  async function openRoom(id) {
+    activeRoom = id;
+    setLink("");
+    setMenuOpen(false);
+    followBottom.current = true;
+    showThread();
+    await poll();
+  }
+  function backToChats() {
+    setMenuOpen(false);
+    if (history.state?.chat) history.back();
+    else setMobileThread(false);
+  }
   async function unlock() {
     if (password.length < 12)
       throw Error("Use a password with at least 12 characters");
@@ -320,10 +444,11 @@ function App() {
     activeRoom = Object.keys(state.rooms)[0] || "";
     await poll();
   }
-  async function create() {
+  async function create(title) {
     const credential = await newCredential();
     const result = await api("/api/rooms", {}, credential);
     state.rooms[result.room] = {
+      title: title.trim().slice(0, 80),
       credential,
       epoch: 1,
       key: C.b64(C.random()),
@@ -332,11 +457,13 @@ function App() {
       cursor: 0,
     };
     activeRoom = result.room;
+    setModal(null);
+    showThread();
+    followBottom.current = true;
     await save();
     await poll();
   }
-  async function join() {
-    const raw = incoming || prompt("Paste an invitation link");
+  async function join(raw) {
     if (!raw) return;
     const encoded = raw.includes("#invite=") ? raw.split("#invite=")[1] : raw;
     const ticket = JSON.parse(
@@ -360,6 +487,9 @@ function App() {
       members: { [ticket.data.issuer]: ticket.pub },
     };
     activeRoom = room;
+    setModal(null);
+    showThread();
+    followBottom.current = true;
     await save();
   }
   async function invite() {
@@ -379,6 +509,9 @@ function App() {
         "/#invite=" +
         encodeURIComponent(C.b64(C.enc.encode(JSON.stringify(ticket)))),
     );
+    setMenuOpen(false);
+    setCopied(false);
+    setModal("invite");
   }
   async function approve(p) {
     if (
@@ -451,10 +584,16 @@ function App() {
     await poll();
   }
   async function file(e) {
+    const room = activeRoom;
     const f = e.target.files[0];
     if (!f) return;
     if (f.size > 4 * 1024 * 1024) throw Error("Maximum file size: 4 MiB");
-    await send("file", { name: f.name, data: C.b64(await f.arrayBuffer()) });
+    await send(
+      "file",
+      { name: f.name, data: C.b64(await f.arrayBuffer()) },
+      false,
+      room,
+    );
     e.target.value = "";
   }
   function download(m) {
@@ -467,163 +606,448 @@ function App() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  return html`<div class="layout">
-    <aside>
-      <a class="brand" href="/">◈ FarChat</a>
-      <p class="muted">Private conversations.<br />Keys stay with members.</p>
-      ${
-        unlocked &&
-        html`<button disabled=${working} onClick=${run(create)}>
-            ＋ New chat</button
-          ><button disabled=${working} onClick=${run(join)}>
-            Join by link
+  if (!unlocked)
+    return html`<div class="auth-shell">
+      <div class="auth-brand"><${Icon} name="chat" /> FarChat</div>
+      <section class="auth-card">
+        <div class="auth-emblem"><${Icon} name="lock" /></div>
+        <span class="eyebrow">A LITTLE SPACE OF YOUR OWN</span>
+        <h1>Your conversations.<br />Just between you.</h1>
+        <p>
+          Unlock your private messenger. Your keys stay on this device,
+          protected by your password.
+        </p>
+        ${error && html`<p role="alert" class="error">${error}</p>`}
+        <form
+          onSubmit=${(e) => {
+            e.preventDefault();
+            run(unlock)();
+          }}
+        >
+          <label for="vault-password">Local vault password</label
+          ><input
+            id="vault-password"
+            type="password"
+            minlength="12"
+            autocomplete="current-password"
+            placeholder="At least 12 characters"
+            value=${password}
+            onInput=${(e) => setPassword(e.target.value)}
+            required
+          /><button class="primary auth-submit" disabled=${working}>
+            ${working ? "Unlocking…" : "Create vault / unlock"}<${Icon}
+              name="back"
+            />
           </button>
-          <nav>
-            ${Object.keys(state.rooms).map(
-              (room) =>
-                html`<button
-                  class=${activeRoom === room ? "selected" : ""}
-                  onClick=${run(async () => {
-                    activeRoom = room;
-                    setLink("");
-                    await poll();
-                  })}
-                >
-                  # ${room.slice(0, 10)}
-                </button>`,
-            )}
-          </nav>
-          <small>Your room fingerprint</small><code>${account}</code
-          ><button onClick=${() => location.reload()}>Lock</button>`
-      }
-    </aside>
-    <main>
-      <header>
+        </form>
+        <small
+          ><${Icon} name="shield" /> End-to-end encrypted. No server-side
+          password recovery.</small
+        >
+      </section>
+      <p class="auth-note">Your device and application code must be trusted.</p>
+    </div>`;
+  const title = r ? roomTitle(activeRoom, r) : "";
+  const filtered = Object.entries(state.rooms).filter(([id, room]) =>
+    roomTitle(id, room).toLowerCase().includes(search.toLowerCase()),
+  );
+  return html`<div
+    class=${"messenger " + (mobileThread && r ? "thread-open" : "")}
+  >
+    ${
+      error &&
+      html`<div role="alert" class="error global-error">
+        ${error}<button
+          class="icon-button"
+          aria-label="Dismiss error"
+          onClick=${() => setError("")}
+        >
+          <${Icon} name="close" />
+        </button>
+      </div>`
+    }
+    <aside class="chat-sidebar" aria-label="Chats">
+      <div class="sidebar-header">
         <div>
-          <small>END-TO-END ENCRYPTED · HYBRID PQ</small>
-          <h1>
-            ${unlocked ? (activeRoom ? "Secure chat" : "Your space") : "Unlock FarChat"}
-          </h1>
+          <a class="brand" href="/">FarChat<span class="brand-dot"></span></a>
+          <p>Your private corner of the internet</p>
         </div>
-        <span class="badge">HTTPS · no WebSockets</span>
-      </header>
-      ${error && html`<p role="alert" class="error">${error}</p>`}${
-        !unlocked
-          ? html`<section class="welcome">
-              <span class="symbol">◈</span>
-              <h2>Keep the conversation between you</h2>
-              <p>
-                Your password protects keys on this device. Keep it safe: the
-                server cannot recover it.
-              </p>
-              <form
-                onSubmit=${(e) => {
-                  e.preventDefault();
-                  run(unlock)();
-                }}
+        <button
+          class="icon-button new-chat-button"
+          aria-label="New chat"
+          title="New chat"
+          disabled=${working}
+          onClick=${() => openModal("create")}
+        >
+          <${Icon} name="plus" />
+        </button>
+      </div>
+      <div class="chat-search">
+        <${Icon} name="search" /><input
+          aria-label="Search chats"
+          placeholder="Search conversations"
+          value=${search}
+          onInput=${(e) => setSearch(e.target.value)}
+        />
+      </div>
+      <div class="list-caption">
+        <span>MESSAGES</span><span>${Object.keys(state.rooms).length}</span>
+      </div>
+      <nav class="chat-list" aria-label="Conversations">
+        ${
+          filtered.length
+            ? filtered.map(([id, room]) => {
+                const last = room.messages.at(-1);
+                return html`<button
+                  key=${id}
+                  data-room=${id}
+                  class=${"chat-row " + (activeRoom === id ? "selected" : "")}
+                  aria-label=${"Open " + roomTitle(id, room)}
+                  aria-pressed=${activeRoom === id}
+                  onClick=${run(() => openRoom(id))}
+                >
+                  <${Avatar} seed=${id} /><span class="chat-row-copy"
+                    ><strong>${roomTitle(id, room)}</strong
+                    ><span
+                      >${last ? (last.type === "file" ? "Attachment · " + last.name : last.type === "text" ? last.text : "Encrypted signal") : room.key ? "A private conversation" : "Waiting for approval"}</span
+                    ></span
+                  >${room.pending?.length ? html`<span class="request-count">${room.pending.length}</span>` : html`<${Icon} name="lock" />`}
+                </button>`;
+              })
+            : html`<div class="list-empty">
+                <${Icon} name=${search ? "search" : "chat"} /><strong
+                  >${search ? "No conversations found" : "Start a conversation"}</strong
+                >
+                <p>
+                  ${search ? "Try another name." : "A new chat is the beginning of something."}
+                </p>
+              </div>`
+        }
+      </nav>
+      <div class="sidebar-footer">
+        <button
+          class="sidebar-join"
+          onClick=${() => openModal("join")}
+          disabled=${working}
+        >
+          <${Icon} name="link" />Join by link</button
+        ><button
+          class="icon-button"
+          aria-label="Lock"
+          title="Lock messenger"
+          onClick=${() => location.reload()}
+        >
+          <${Icon} name="lock" />
+        </button>
+      </div>
+    </aside>
+    <main class="conversation" aria-label=${r ? title : "Conversation"}>
+      ${
+        r
+          ? html`<header class="conversation-header">
+              <button
+                class="icon-button back-button"
+                aria-label="Back to chats"
+                onClick=${backToChats}
               >
-                <label
-                  >Local vault password<input
-                    type="password"
-                    minlength="12"
-                    autocomplete="current-password"
-                    value=${password}
-                    onInput=${(e) => setPassword(e.target.value)}
-                    required /></label
-                ><button class="primary" disabled=${working}>
-                  ${working ? "Preparing keys…" : "Create vault / unlock"}
-                </button>
-              </form>
-              <small
-                >Your device and the application code must be trusted.</small
+                <${Icon} name="back" /></button
+              ><${Avatar} seed=${activeRoom} />
+              <div class="conversation-heading">
+                <h1>${title}</h1>
+                <p>
+                  ${Object.keys(r.members || {}).length + " " + (Object.keys(r.members || {}).length === 1 ? "member" : "members")}<span>·</span>${r.key ? "End-to-end encrypted" : "Waiting for approval"}
+                </p>
+              </div>
+              <span class="header-security" title="End-to-end encrypted"
+                ><${Icon} name="lock" /></span
+              ><button
+                class="icon-button menu-toggle"
+                aria-label="Chat menu"
+                aria-haspopup="dialog"
+                aria-expanded=${menuOpen}
+                onClick=${() => setMenuOpen(true)}
               >
-            </section>`
-          : !r
-            ? html`<section class="welcome">
-                <h2>Start a conversation</h2>
-                <p>Create a chat or use a member’s single-use invitation.</p>
-              </section>`
-            : html`<div class="toolbar">
-                  <span
-                    >Epoch ${r.epoch} · ${Object.keys(r.members || {}).length}
-                    members ·
-                    ${r.key ? "Key received" : "Waiting for approval"}</span
-                  ><button disabled=${working || !r.key} onClick=${run(invite)}>
-                    Invite</button
-                  ><button disabled=${working || !r.key} onClick=${run(rotate)}>
-                    Rotate key</button
-                  ><button
-                    disabled=${working || !r.key}
-                    onClick=${run(async () => {
-                      const info = prompt(
-                        "Public description (expires after 30 seconds)",
-                      );
-                      if (info !== null)
-                        await send(
-                          "profile",
-                          { text: info.slice(0, 500) },
-                          true,
-                        );
-                    })}
-                  >
-                    About me
-                  </button>
-                </div>
-                ${link && html`<section class="notice"><b>Single-use link · 15 minutes</b><textarea readonly value=${link}></textarea><button onClick=${run(() => navigator.clipboard.writeText(link))}>Copy</button></section>`}${(
-                  r.pending || []
-                ).map(
-                  (p) =>
-                    html`<section class="notice">
-                      <p>Join request: <code>${p.account}</code></p>
-                      <button
-                        disabled=${working}
-                        onClick=${run(() => approve(p))}
-                      >
-                        Verify fingerprint and share key
-                      </button>
-                    </section>`,
-                )}
-                <details>
-                  <summary>Room pseudonyms and fingerprints</summary>
-                  ${Object.keys(r.members || {}).map((a) => html`<p><code>${a}</code> ${r.profiles?.[a] || ""}</p>`)}
-                </details>
-                <section class="messages" aria-live="polite">
-                  ${!r.messages.length && html`<p class="empty">${r.key ? "Encrypted messages will appear here" : "The inviter needs to share the key with you"}</p>`}${r.messages.map((m) => html`<article class=${m.from === account ? "mine" : ""}><small>${m.from === account ? "You" : "Member " + m.from.slice(0, 8)}</small>${m.type === "file" ? html`<button onClick=${() => download(m)}>↓ ${m.name}</button>` : html`<p>${m.type === "text" ? m.text : "Signal: " + m.type}</p>`}</article>`)}
-                </section>
-                <form
-                  class="composer"
-                  onSubmit=${(e) => {
-                    e.preventDefault();
-                    run(async () => {
-                      if (text.trim()) {
-                        await send("text", { text });
-                        setText("");
-                      }
-                    })();
+                <${Icon}
+                  name="menu"
+                />${r.pending?.length ? html`<span class="menu-dot"></span>` : null}
+              </button>
+            </header>`
+          : html`<header class="conversation-header empty-header">
+              <span><${Icon} name="shield" /> End-to-end encrypted</span>
+            </header>`
+      }
+      ${
+        r
+          ? html`${r.pending?.length ? html`<div class="request-banner"><${Icon} name="users" /><span>${r.pending.length} ${r.pending.length === 1 ? "person wants" : "people want"} to join</span><button onClick=${() => setMenuOpen(true)}>Review</button></div>` : null}
+              <div class="history-wrap">
+                <section
+                  ref=${messageList}
+                  class="messages"
+                  aria-label="Messages"
+                  aria-live="polite"
+                  onScroll=${(e) => {
+                    const el = e.currentTarget;
+                    const follow =
+                      el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+                    followBottom.current = follow;
+                    setShowJump(!follow);
                   }}
                 >
-                  <label class="attach"
-                    >＋<input
+                  ${
+                    r.messages.length
+                      ? html`<div class="history-start">
+                            <${Icon} name="lock" />Only people in this chat can
+                            read these messages.
+                          </div>
+                          ${r.messages.map(
+                            (m) =>
+                              html`<div
+                                key=${m.from + ":" + m.id}
+                                class=${"message-row " + (m.from === account ? "outgoing" : "incoming")}
+                              >
+                                ${m.from !== account ? html`<${Avatar} seed=${m.from} small=${true} />` : null}
+                                <article class="bubble">
+                                  <span class="message-author"
+                                    >${m.from === account ? "You" : "Member " + m.from.slice(0, 8)}</span
+                                  >${
+                                    m.type === "file"
+                                      ? html`<button
+                                          class="attachment-message"
+                                          aria-label=${"Download " + m.name}
+                                          onClick=${() => download(m)}
+                                        >
+                                          <span class="attachment-icon"
+                                            ><${Icon} name="download" /></span
+                                          ><span
+                                            ><strong>${m.name}</strong
+                                            ><small
+                                              >Encrypted attachment ·
+                                              Download</small
+                                            ></span
+                                          >
+                                        </button>`
+                                      : html`<p>
+                                          ${m.type === "text" ? m.text : "Signal: " + m.type}
+                                        </p>`
+                                  }<span class="message-meta"
+                                    >${Number.isFinite(m.sentAt) ? html`<time datetime=${new Date(m.sentAt).toISOString()}>${new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>` : null}${m.from === account ? html`<span title="Stored on the server"><${Icon} name="check" /></span>` : null}</span
+                                  >
+                                </article>
+                              </div>`,
+                          )} `
+                      : html`<div class="thread-empty">
+                          <span class="thread-empty-avatar"
+                            ><${Avatar} seed=${activeRoom} /><span
+                              ><${Icon} name="lock" /></span
+                          ></span>
+                          <h2>
+                            ${r.key ? "Just between you" : "A little patience"}
+                          </h2>
+                          <p>
+                            ${r.key ? "Say hello. Your messages and files are end-to-end encrypted." : "Your inviter needs to approve your request and share the key before you can chat."}
+                          </p>
+                        </div>`
+                  }
+                </section>
+                ${
+                  showJump &&
+                  html`<button
+                    class="jump-latest icon-button"
+                    aria-label="Jump to latest messages"
+                    onClick=${() => {
+                      followBottom.current = true;
+                      messageList.current.scrollTop =
+                        messageList.current.scrollHeight;
+                      setShowJump(false);
+                    }}
+                  >
+                    <${Icon} name="down" />
+                  </button>`
+                }
+              </div>
+              <form
+                class="composer"
+                onSubmit=${(e) => {
+                  e.preventDefault();
+                  if (working || !r.key) return;
+                  const target = activeRoom,
+                    original = text;
+                  run(async () => {
+                    const value = original.trim();
+                    if (value) {
+                      followBottom.current = true;
+                      await send("text", { text: value }, false, target);
+                      setDrafts((previous) => ({
+                        ...previous,
+                        [target]:
+                          previous[target] === original ? "" : previous[target],
+                      }));
+                    }
+                  })();
+                }}
+              >
+                <div class="composer-field">
+                  <label
+                    class=${"attach-button " + (!r.key ? "disabled" : "")}
+                    title="Attach a file"
+                    ><${Icon} name="attach" /><input
                       aria-label="Attach a file"
                       type="file"
                       disabled=${working || !r.key}
                       onChange=${(e) => run(() => file(e))()} /></label
-                  ><input
+                  ><textarea
+                    ref=${composerInput}
+                    rows="1"
                     aria-label="Message"
-                    placeholder="Write a message…"
+                    placeholder=${r.key ? "Write a message…" : "Waiting for approval…"}
                     maxlength="20000"
                     value=${text}
                     onInput=${(e) => setText(e.target.value)}
                     disabled=${!r.key}
-                  /><button class="primary" disabled=${working || !r.key}>
-                    Send
-                  </button>
-                </form>`
+                    onKeyDown=${(e) => {
+                      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                        e.preventDefault();
+                        e.currentTarget.form.requestSubmit();
+                      }
+                    }}
+                  />
+                </div>
+                <button
+                  class="send-button"
+                  aria-label="Send"
+                  title="Send message"
+                  disabled=${working || !r.key || !text.trim()}
+                >
+                  <${Icon} name="send" />
+                </button>
+              </form> `
+          : html`<div class="no-conversation">
+              <span class="no-conversation-art"><${Icon} name="chat" /></span
+              ><span class="eyebrow">YOUR CONVERSATIONS, YOUR SPACE</span>
+              <h1>A little closer.<br />A lot more private.</h1>
+              <p>
+                Pick a conversation or start a new one.<br />The keys stay
+                between you.
+              </p>
+              <button class="primary" onClick=${() => openModal("create")}>
+                <${Icon} name="plus" />Start a new chat</button
+              ><small><${Icon} name="lock" /> Private by design</small>
+            </div>`
       }
-      <footer>
-        FarChat · X25519 + ML-KEM-768 · AES-256-GCM · Ed25519 + ML-DSA-65
-      </footer>
     </main>
+    ${
+      r &&
+      menuOpen &&
+      html`<${Dialog} error=${error} title="Chat details" drawer=${true} onClose=${() => setMenuOpen(false)}><div class="details-identity"><${Avatar} seed=${activeRoom}/><h2>${title}</h2><p>${Object.keys(r.members || {}).length} members · End-to-end encrypted</p></div><div class="details-actions"><button disabled=${working || !r.key} onClick=${run(invite)}><${Icon} name="link"/><span>Invite<small>Share a single-use link</small></span></button><button onClick=${() => openModal("rename")}><${Icon} name="edit"/><span>Rename chat<small>Visible only on this device</small></span></button><button disabled=${working || !r.key} onClick=${run(rotate)}><${Icon} name="rotate"/><span>Rotate key<small>Revoke access and clear old history</small></span></button><button disabled=${working || !r.key} onClick=${run(
+        async () => {
+          const info = prompt("Public description (expires after 30 seconds)");
+          if (info !== null)
+            await send("profile", { text: info.slice(0, 500) }, true);
+        },
+      )}><${Icon} name="info"/><span>About me<small>Share a temporary description</small></span></button></div>
+      ${(r.pending || []).map((p) => html`<section class="notice join-request"><strong>Join request</strong><code>${p.account}</code><button class="primary" disabled=${working} onClick=${run(() => approve(p))}>Verify fingerprint and share key</button></section>`)}
+      <section class="details-section"><h3>Room security</h3><div class="security-status"><${Icon} name="shield"/><span>${r.key ? "Key received" : "Waiting for approval"}<small>Epoch ${r.epoch}</small></span></div><label>Your room fingerprint</label><code data-testid="own-fingerprint">${account}</code></section><section class="details-section"><h3>Members</h3>${Object.keys(
+        r.members || {},
+      ).map(
+        (a) =>
+          html`<div class="member">
+            <${Avatar} seed=${a} small=${true} />
+            <div>
+              <strong
+                >${a === account ? "You" : "Member " + a.slice(0, 8)}</strong
+              >${r.profiles?.[a] ? html`<p>${r.profiles[a]}</p>` : null}<code
+                >${a}</code
+              >
+            </div>
+          </div>`,
+      )}</section><button class="details-lock" onClick=${() => location.reload()}><${Icon} name="lock"/>Lock messenger</button></${Dialog}>`
+    }
+    ${
+      modal &&
+      html`<${Dialog} error=${error} key=${modal} title=${{ create: "New chat", join: "Join a chat", rename: "Rename chat", invite: "Invite to chat" }[modal]} onClose=${() => setModal(null)}>
+      ${
+        modal === "create" || modal === "rename"
+          ? html`<form
+              class="modal-form"
+              onSubmit=${(e) => {
+                e.preventDefault();
+                run(async () => {
+                  if (modal === "create") await create(name);
+                  else {
+                    r.title =
+                      name.trim().slice(0, 80) || roomTitle(activeRoom, {});
+                    await save();
+                    setModal(null);
+                  }
+                })();
+              }}
+            >
+              <label for="chat-name">Chat name</label
+              ><input
+                id="chat-name"
+                autofocus
+                maxlength="80"
+                placeholder="e.g. Weekend plans"
+                value=${name}
+                onInput=${(e) => setName(e.target.value)}
+              />
+              <p class="field-note">
+                This name stays in your encrypted vault. Other people can choose
+                their own name for the chat.
+              </p>
+              <button class="primary" disabled=${working}>
+                ${working ? "Please wait…" : modal === "create" ? "Create chat" : "Save name"}
+              </button>
+            </form>`
+          : modal === "join"
+            ? html`<form
+                class="modal-form"
+                onSubmit=${(e) => {
+                  e.preventDefault();
+                  run(() => join(joinLink))();
+                }}
+              >
+                <label for="join-link">Invitation link</label
+                ><textarea
+                  id="join-link"
+                  autofocus
+                  required
+                  placeholder="Paste your single-use invitation"
+                  value=${joinLink}
+                  onInput=${(e) => setJoinLink(e.target.value)}
+                />
+                <p class="field-note">
+                  Your inviter will need to verify your fingerprint and share
+                  the key.
+                </p>
+                <button class="primary" disabled=${working || !joinLink.trim()}>
+                  ${working ? "Joining…" : "Join chat"}
+                </button>
+              </form>`
+            : html`<div class="modal-form">
+                <p>
+                  One person. One use. This invitation expires in 15 minutes.
+                </p>
+                <label for="invite-link">Invitation link</label
+                ><textarea id="invite-link" readonly value=${link} /><button
+                  class="primary"
+                  onClick=${run(async () => {
+                    await navigator.clipboard.writeText(link);
+                    setCopied(true);
+                  })}
+                >
+                  <${Icon}
+                    name=${copied ? "check" : "link"}
+                  />${copied ? "Copied" : "Copy invitation"}
+                </button>
+                <p class="field-note">
+                  Verify the new member's fingerprint through an independent
+                  channel before sharing the key.
+                </p>
+              </div>`
+      }
+    </${Dialog}>`
+    }
   </div>`;
 }
 render(html`<${App} />`, document.getElementById("app"));

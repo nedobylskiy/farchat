@@ -17,6 +17,14 @@ Localhost is a secure context for Web Crypto and service workers. Use a modern b
 
 Create or unlock a local vault with a password of at least 12 characters. Create a chat and share a single-use invitation. Open it in a separate browser profile, unlock the vault, and select **Join by link**. The inviter must approve the request and share the key. Verify both parties' full **room fingerprints** through an independent channel. The server cannot recover a lost password or identity.
 
+## Messenger interface
+
+The desktop layout has an independently scrolling conversation list and a chat pane. On phones, opening a chat switches to a separate conversation screen with a back button and browser Back navigation. The header contains the chat name and a right-hand menu for invitations, membership, room fingerprints, temporary descriptions, and key rotation. Message history scrolls inside the screen; the composer stays at the bottom and follows viewport changes, including supported mobile keyboard resizing.
+
+Give a chat a name when creating it, or rename it from its menu. Names are **local labels stored only in the encrypted vault**, never sent through the API or included in invitation links. Other members may choose a different name. Existing unnamed rooms receive a deterministic friendly name. Search filters these local names. Message previews and per-chat drafts stay in memory and disappear when the app is locked or reloaded; the client does not persist plaintext history.
+
+Circular SVG identicons are generated locally from room IDs and room-specific member fingerprints, without external requests or additional packages. They remain stable across reloads and name changes. Avatars are visual hints, not identity verification: compare full room fingerprints before sharing keys. Message timestamps are encrypted with their content, and the check mark means the message was stored by the server, not read by another member. Enter sends a message; Shift+Enter adds a line break.
+
 ## Pseudonymous room membership
 
 Each new room or invitation admission uses an independently generated identity: separate signing keys, DH keys, post-quantum keys, and a random-looking fingerprint. There is no global user ID shared between rooms. The client keeps the association between its room identities only in its encrypted local vault. Unlocking the vault does not register or send a master identity to the server.
@@ -136,6 +144,8 @@ npm run test:browser
 The cryptographic and API suites cover dual signatures, hybrid key wrapping, context binding, invitations, encrypted files, nonce replay, rotation, exclusion, emergency deletion, missed epochs, history pagination, durable offline revocation, stale invitations, readmission, tampered notices, concurrent rotations, and room-identity isolation.
 
 The Worker runtime suite additionally checks concurrent invitation claims, persistent rotation and revocation after a runtime restart, nonce replay, encrypted 4 MiB file storage, transient profile loss on restart, emergency deletion, origin enforcement, and request size limits.
+
+The browser suite also checks local chat-name privacy and persistence, stable avatars, mobile list/thread navigation, independent scrolling, composer placement in short viewports, and draft isolation between chats.
 
 The browser suite uses independent browser profiles. It tests bidirectional chat, attachments, reloads, missed rotations while offline, delayed revocation, deletion from the encrypted vault, mobile layout, offline application loading, and independent identities across rooms.
 
