@@ -21,6 +21,10 @@ export async function createApp({
     id: { type: DataTypes.STRING, primaryKey: true },
     pub: { type: DataTypes.JSON, allowNull: false },
   });
+  const Scope = db.define("credentialScope", {
+    account: { type: DataTypes.STRING, primaryKey: true },
+    room: { type: DataTypes.STRING, allowNull: false },
+  });
   const Room = db.define("room", {
     id: { type: DataTypes.STRING, primaryKey: true },
     epoch: { type: DataTypes.INTEGER, defaultValue: 1 },
@@ -78,7 +82,19 @@ export async function createApp({
   };
   const membership = async (room, account, t) => {
     if (!(await Member.findOne({ where: { room, account }, transaction: t })))
-      fail(403, "Нет доступа");
+      fail(403, "Access denied");
+  };
+  const bindCredential = async (account, room, t) => {
+    // Lock the credential across processes before assigning its only room.
+    await Account.findByPk(account, { transaction: t, lock: t.LOCK.UPDATE });
+    const existing = await Scope.findByPk(account, { transaction: t });
+    const legacy = await Member.findOne({
+      where: { account, room: { [Op.ne]: room } },
+      transaction: t,
+    });
+    if ((existing && existing.room !== room) || legacy)
+      fail(409, "Use a separate identity for each room");
+    if (!existing) await Scope.create({ account, room }, { transaction: t });
   };
   const handler = async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -146,6 +162,7 @@ export async function createApp({
         if (url.pathname === "/api/register" && req.method === "POST") {
           if (
             !body?.pub ||
+            Object.keys(body.pub).sort().join(",") !== "dh,kem,pq,sign" ||
             JSON.stringify(body).length > 30000 ||
             !(await verify(
               body.pub,
@@ -247,6 +264,7 @@ export async function createApp({
           }
           if (req.method === "POST") {
             const room = await Room.create({ id: id() }, { transaction: t });
+            await bindCredential(me, room.id, t);
             await Member.create(
               { room: room.id, account: me },
               { transaction: t },
@@ -265,7 +283,7 @@ export async function createApp({
             Number(invite.expires) < Date.now() ||
             JSON.stringify(invite.ticket) !== JSON.stringify(body.ticket)
           )
-            fail(403, "Приглашение истекло или использовано");
+            fail(403, "Invitation expired or already used");
           const room = await Room.findByPk(invite.room, {
             transaction: t,
             lock: t.LOCK.UPDATE,
@@ -279,6 +297,7 @@ export async function createApp({
             })
           )
             fail(409, "Already a member");
+          await bindCredential(me, room.id, t);
           await invite.update({ used: true }, { transaction: t });
           await Pending.create(
             {
@@ -304,6 +323,14 @@ export async function createApp({
           transaction: t,
         });
         if (!currentMember) {
+          if (
+            req.method === "GET" &&
+            (await Pending.findOne({
+              where: { room: room.id, account: me },
+              transaction: t,
+            }))
+          )
+            return { admissionPending: true, epoch: room.epoch };
           const revocation =
             req.method === "GET" &&
             (await Revocation.findOne({
@@ -311,7 +338,7 @@ export async function createApp({
               transaction: t,
             }));
           if (revocation) return { revoked: true, rotation: revocation.notice };
-          fail(403, "Нет доступа");
+          fail(403, "Access denied");
         }
         if (room.destroyed) return { destroyed: true, epoch: room.epoch };
         const members = await Member.findAll({

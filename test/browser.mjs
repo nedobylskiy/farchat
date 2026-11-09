@@ -23,38 +23,46 @@ try {
     page.on("pageerror", (e) => errors.push(e.message));
   async function unlock(p) {
     await p.locator("input[type=password]").fill("long test password 123");
-    await p
-      .getByRole("button", { name: "Создать аккаунт / разблокировать" })
-      .click();
-    await p.getByRole("button", { name: "＋ Новый чат" }).waitFor();
+    await p.getByRole("button", { name: "Create vault / unlock" }).click();
+    await p.getByRole("button", { name: "＋ New chat" }).waitFor();
   }
   await a.goto(origin);
   await unlock(a);
-  await a.getByRole("button", { name: "＋ Новый чат" }).click();
-  await a.getByText("Ключ получен", { exact: false }).waitFor();
-  await a.getByRole("button", { name: "Пригласить", exact: true }).click();
+  assert.equal(await app.db.models.account.count(), 0); // Unlocking is local only.
+  await a.getByRole("button", { name: "＋ New chat" }).click();
+  await a.getByText("Key received", { exact: false }).waitFor();
+  const firstRoomAccount = await a.locator("aside > code").textContent();
+  await a.getByRole("button", { name: "Invite", exact: true }).click();
   const link = await a.locator("textarea").inputValue();
   await b.goto(link);
   await unlock(b);
-  await b.getByRole("button", { name: "Войти по ссылке" }).click();
+  assert.equal(await app.db.models.account.count(), 1);
+  await b.getByRole("button", { name: "Join by link" }).click();
+  await b.waitForResponse(
+    async (response) =>
+      response.request().method() === "GET" &&
+      response.url().includes("/api/rooms/") &&
+      (await response.json()).admissionPending === true,
+    { timeout: 15000 },
+  );
   a.on("dialog", (d) => d.accept());
   await a
-    .getByRole("button", { name: "Сверить отпечаток и выдать ключ" })
+    .getByRole("button", { name: "Verify fingerprint and share key" })
     .click({ timeout: 15000 });
   await b
-    .getByText("Ключ получен", { exact: false })
+    .getByText("Key received", { exact: false })
     .waitFor({ timeout: 15000 });
   await a
-    .getByRole("textbox", { name: "Сообщение", exact: true })
-    .fill("Привет, E2E");
-  await a.getByRole("button", { name: "Отправить" }).click();
-  await b.getByText("Привет, E2E", { exact: true }).waitFor({ timeout: 15000 });
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("Hello, E2E");
+  await a.getByRole("button", { name: "Send" }).click();
+  await b.getByText("Hello, E2E", { exact: true }).waitFor({ timeout: 15000 });
   await b
-    .getByRole("textbox", { name: "Сообщение", exact: true })
-    .fill("Ответ получен");
-  await b.getByRole("button", { name: "Отправить" }).click();
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("Reply received");
+  await b.getByRole("button", { name: "Send" }).click();
   await a
-    .getByText("Ответ получен", { exact: true })
+    .getByText("Reply received", { exact: true })
     .waitFor({ timeout: 15000 });
   await a.locator("input[type=file]").setInputFiles({
     name: "secret.txt",
@@ -72,45 +80,43 @@ try {
   await b.screenshot({ path: "/tmp/farchat-mobile.png", fullPage: true });
   await b.reload();
   await unlock(b);
-  await b.getByText("Привет, E2E", { exact: true }).waitFor({ timeout: 15000 });
+  await b.getByText("Hello, E2E", { exact: true }).waitFor({ timeout: 15000 });
   await bob.setOffline(true);
-  await a.getByRole("button", { name: "Ротация ключа" }).click();
-  await a.getByText("Эпоха 2", { exact: false }).waitFor({ timeout: 15000 });
-  await a.getByRole("button", { name: "Ротация ключа" }).click();
-  await a.getByText("Эпоха 3", { exact: false }).waitFor({ timeout: 15000 });
+  await a.getByRole("button", { name: "Rotate key" }).click();
+  await a.getByText("Epoch 2", { exact: false }).waitFor({ timeout: 15000 });
+  await a.getByRole("button", { name: "Rotate key" }).click();
+  await a.getByText("Epoch 3", { exact: false }).waitFor({ timeout: 15000 });
   await bob.setOffline(false);
-  await b.getByText("Эпоха 3", { exact: false }).waitFor({ timeout: 15000 });
+  await b.getByText("Epoch 3", { exact: false }).waitFor({ timeout: 15000 });
   await b
-    .getByText("Привет, E2E", { exact: true })
+    .getByText("Hello, E2E", { exact: true })
     .waitFor({ state: "detached" });
   await a
-    .getByRole("textbox", { name: "Сообщение", exact: true })
-    .fill("Новая эпоха");
-  await a.getByRole("button", { name: "Отправить" }).click();
-  await b.getByText("Новая эпоха", { exact: true }).waitFor({ timeout: 15000 });
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("New epoch");
+  await a.getByRole("button", { name: "Send" }).click();
+  await b.getByText("New epoch", { exact: true }).waitFor({ timeout: 15000 });
   await b.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await b.reload();
   await bob.setOffline(true);
   await b.reload();
-  await b
-    .getByRole("button", { name: "Создать аккаунт / разблокировать" })
-    .waitFor();
+  await b.getByRole("button", { name: "Create vault / unlock" }).waitFor();
   await bob.setOffline(false);
   await unlock(b);
-  await b.getByText("Новая эпоха", { exact: true }).waitFor({ timeout: 15000 });
+  await b.getByText("New epoch", { exact: true }).waitFor({ timeout: 15000 });
   const revokedAccount = await b.locator("aside > code").textContent();
   await bob.setOffline(true);
   a.removeAllListeners("dialog");
   a.once("dialog", (d) => d.accept(revokedAccount));
-  await a.getByRole("button", { name: "Ротация ключа" }).click();
-  await a.getByText("Эпоха 4", { exact: false }).waitFor({ timeout: 15000 });
+  await a.getByRole("button", { name: "Rotate key" }).click();
+  await a.getByText("Epoch 4", { exact: false }).waitFor({ timeout: 15000 });
   await bob.setOffline(false);
   await b
     .getByRole("alert")
-    .filter({ hasText: "Доступ отозван: ротация ключа, эпоха 4" })
+    .filter({ hasText: "Access revoked: key rotation, epoch 4" })
     .waitFor({ timeout: 15000 });
   assert.equal(
-    await b.getByRole("textbox", { name: "Сообщение", exact: true }).count(),
+    await b.getByRole("textbox", { name: "Message", exact: true }).count(),
     0,
   );
   const vault = await b.evaluate(
@@ -142,10 +148,30 @@ try {
   );
   await b.reload();
   await unlock(b);
-  await b.getByText("Начните новый разговор", { exact: true }).waitFor();
+  await b.getByText("Start a conversation", { exact: true }).waitFor();
+  await a.getByRole("button", { name: "＋ New chat" }).click();
+  await a.getByText("Key received", { exact: false }).waitFor();
+  await a.waitForFunction((previous) => {
+    const value = document.querySelector("aside > code")?.textContent;
+    return value && value !== previous;
+  }, firstRoomAccount);
+  const secondRoomAccount = await a.locator("aside > code").textContent();
+  assert.notEqual(secondRoomAccount, firstRoomAccount);
+  assert.equal(await app.db.models.credentialScope.count(), 3);
+  const nav = await a.locator("nav button.selected").textContent();
+  const accountCount = await app.db.models.account.count();
+  await a.reload();
+  await unlock(a);
+  await a.locator("nav button").filter({ hasText: nav.trim() }).click();
+  await a.waitForFunction(
+    (expected) =>
+      document.querySelector("aside > code")?.textContent === expected,
+    secondRoomAccount,
+  );
+  assert.equal(await app.db.models.account.count(), accountCount);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: two browser identities, invite, approval, bidirectional E2E, reload, rotation, attachment download, mobile layout, offline PWA shell, missed rotations, delayed revocation, durable local erasure",
+    "PASS: two browser identities, invite, approval, bidirectional E2E, reload, rotation, attachment download, mobile layout, offline PWA shell, missed rotations, delayed revocation, durable local erasure, independent room identities",
   );
 } finally {
   await browser.close();

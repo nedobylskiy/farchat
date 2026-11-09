@@ -6,8 +6,7 @@ import * as storage from "./storage.js";
 import { verifyRotation } from "../shared/rotation.js";
 import "./style.css";
 const html = htm.bind(h);
-let who,
-  account,
+let legacyIdentity,
   vaultKey,
   salt,
   state = { rooms: {} },
@@ -24,6 +23,7 @@ async function save() {
       Object.entries(state.rooms).map(([id, r]) => [
         id,
         {
+          credential: r.credential,
           epoch: r.epoch,
           key: r.key,
           members: r.members,
@@ -35,10 +35,17 @@ async function save() {
   };
   await storage.put({
     salt: C.b64(salt),
-    box: await C.encrypt(vaultKey, { who, state: durable }, { vault: 1 }),
+    box: await C.encrypt(
+      vaultKey,
+      { ...(legacyIdentity ? { who: legacyIdentity } : {}), state: durable },
+      { vault: 1 },
+    ),
   });
 }
-async function api(path, body) {
+async function api(path, body, credential) {
+  const room = path.match(/^\/api\/rooms\/([\w-]+)/)?.[1];
+  credential ??= state.rooms[room]?.credential;
+  const { identity: who, account } = credential || {};
   const method = body === undefined ? "GET" : "POST";
   const headers = { "Content-Type": "application/json" };
   if (who) {
@@ -66,14 +73,30 @@ async function api(path, body) {
   if (!r.ok) throw Object.assign(Error(value.error), { status: r.status });
   return value;
 }
+async function newCredential() {
+  const identity = await C.identity(),
+    account = await C.fingerprint(identity.pub);
+  const credential = { identity, account };
+  await api(
+    "/api/register",
+    {
+      pub: identity.pub,
+      signature: await C.sign(identity, { v: 1, register: identity.pub }),
+    },
+    credential,
+  );
+  return credential;
+}
 async function envelope(room, epoch, to, pub, key) {
+  const { identity: who, account } = state.rooms[room].credential;
   const context = { v: 1, room, epoch, from: account, to };
   const box = await C.wrap(pub, key, context);
   return { context, box, signature: await C.sign(who, { context, box }) };
 }
 async function send(type, value, signal = false) {
   const r = state.rooms[activeRoom];
-  if (!r?.key) throw Error("Ожидание ключа");
+  const { identity: who, account } = r?.credential || {};
+  if (!r?.key) throw Error("Waiting for a key");
   const context = {
     v: 1,
     room: activeRoom,
@@ -90,14 +113,23 @@ async function send(type, value, signal = false) {
   await poll();
 }
 async function poll() {
-  if (busy || !who || !activeRoom) return;
+  if (busy || !vaultKey || !activeRoom) return;
   busy = true;
   const room = activeRoom;
   try {
     const local = state.rooms[room];
+    const { identity: who, account } = local.credential;
     const data = await api(
       "/api/rooms/" + room + "?after=" + (local.cursor || 0),
     );
+    if (data.admissionPending) {
+      local.key = null;
+      local.messages = [];
+      local.profiles = {};
+      await save();
+      redraw();
+      return;
+    }
     if (data.revoked) {
       const notice = await verifyRotation(data.rotation, {
         room,
@@ -109,7 +141,7 @@ async function poll() {
       if (activeRoom === room) activeRoom = "";
       await save();
       redraw(
-        `Доступ отозван: ротация ключа, эпоха ${notice.epoch}. Локальная переписка удалена.`,
+        `Access revoked: key rotation, epoch ${notice.epoch}. Local conversation deleted.`,
       );
       return;
     }
@@ -127,7 +159,7 @@ async function poll() {
         (await C.fingerprint(pub)) !== a ||
         (oldMembers[a] && C.canonical(oldMembers[a]) !== C.canonical(pub))
       )
-        throw Error("Подмена ключа участника");
+        throw Error("Member key substitution detected");
     }
     if (data.epoch > 1)
       await verifyRotation(data.rotation, {
@@ -135,7 +167,7 @@ async function poll() {
         epoch: data.epoch,
         members: local.members,
       });
-    if (data.epoch < local.epoch) throw Error("Откат эпохи");
+    if (data.epoch < local.epoch) throw Error("Epoch rollback detected");
     if (data.epoch > local.epoch) {
       local.key = null;
       local.messages = [];
@@ -159,7 +191,7 @@ async function poll() {
             p.signature,
           ))
         )
-          throw Error("Неверная подпись ключа");
+          throw Error("Invalid key envelope signature");
         local.key = C.b64(await C.unwrap(who, p.box, p.context));
       }
       local.cursor = Math.max(
@@ -183,7 +215,7 @@ async function poll() {
             p.signature,
           ))
         )
-          throw Error("Неверная подпись сообщения");
+          throw Error("Invalid message signature");
         if (
           !local.messages.some(
             (m) => m.id === p.context.id && m.from === event.from,
@@ -260,27 +292,28 @@ function App() {
     return () => clearInterval(timer);
   }, [unlocked]);
   const r = state.rooms[activeRoom];
+  const { identity: who, account } = r?.credential || {};
   async function unlock() {
     if (password.length < 12)
-      throw Error("Используйте пароль не короче 12 символов");
+      throw Error("Use a password with at least 12 characters");
     const stored = await storage.get();
     salt = stored ? C.unb64(stored.salt) : C.random(16);
     vaultKey = await C.passwordKey(password, salt);
     if (stored) {
       const v = await C.decrypt(vaultKey, stored.box, { vault: 1 });
-      who = v.who;
+      legacyIdentity = v.who;
       state = v.state;
       for (const room of Object.values(state.rooms)) {
+        if (!room.credential)
+          room.credential = {
+            identity: legacyIdentity,
+            account: await C.fingerprint(legacyIdentity.pub),
+          };
         room.cursor = 0;
         room.messages = [];
         room.profiles = {};
       }
-    } else who = await C.identity();
-    account = await C.fingerprint(who.pub);
-    await api("/api/register", {
-      pub: who.pub,
-      signature: await C.sign(who, { v: 1, register: who.pub }),
-    });
+    }
     await save();
     setPassword("");
     setUnlocked(true);
@@ -288,12 +321,14 @@ function App() {
     await poll();
   }
   async function create() {
-    const result = await api("/api/rooms", {});
+    const credential = await newCredential();
+    const result = await api("/api/rooms", {}, credential);
     state.rooms[result.room] = {
+      credential,
       epoch: 1,
       key: C.b64(C.random()),
       messages: [],
-      members: { [account]: who.pub },
+      members: { [credential.account]: credential.identity.pub },
       cursor: 0,
     };
     activeRoom = result.room;
@@ -301,7 +336,7 @@ function App() {
     await poll();
   }
   async function join() {
-    const raw = incoming || prompt("Вставьте ссылку приглашения");
+    const raw = incoming || prompt("Paste an invitation link");
     if (!raw) return;
     const encoded = raw.includes("#invite=") ? raw.split("#invite=")[1] : raw;
     const ticket = JSON.parse(
@@ -312,9 +347,12 @@ function App() {
       ticket.data.expires < Date.now() ||
       !(await C.verify(ticket.pub, ticket.data, ticket.signature))
     )
-      throw Error("Недействительное приглашение");
-    const { room } = await api("/api/join", { ticket });
+      throw Error("Invalid invitation");
+    const credential =
+      state.rooms[ticket.data.room]?.credential || (await newCredential());
+    const { room } = await api("/api/join", { ticket }, credential);
     state.rooms[room] = {
+      credential,
       epoch: ticket.data.epoch,
       key: null,
       cursor: 0,
@@ -325,7 +363,7 @@ function App() {
     await save();
   }
   async function invite() {
-    if (!r.key) throw Error("Нет ключа");
+    if (!r.key) throw Error("No key available");
     const data = {
       v: 1,
       id: C.id(),
@@ -348,12 +386,12 @@ function App() {
       !(await C.verify(who.pub, p.ticket.data, p.ticket.signature)) ||
       (await C.fingerprint(p.pub)) !== p.account
     )
-      throw Error("Неверное приглашение");
+      throw Error("Invalid invitation");
     if (
       !confirm(
-        "Сверьте отпечаток с участником по независимому каналу:\n" +
+        "Verify this room fingerprint through an independent channel:\n" +
           p.account +
-          "\nВыдать ключ?",
+          "\nShare the key?",
       )
     )
       return;
@@ -372,7 +410,7 @@ function App() {
   }
   async function rotate() {
     const input = prompt(
-      "Аккаунты для исключения (через запятую). Пусто — только ротация.",
+      "Room fingerprints to exclude (comma-separated). Leave empty to rotate only.",
       "",
     );
     if (input === null) return;
@@ -380,7 +418,7 @@ function App() {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    if (exclude.includes(account)) throw Error("Нельзя исключить себя");
+    if (exclude.includes(account)) throw Error("You cannot exclude yourself");
     const key = C.random(),
       epoch = r.epoch + 1;
     const envelopes = await Promise.all(
@@ -415,7 +453,7 @@ function App() {
   async function file(e) {
     const f = e.target.files[0];
     if (!f) return;
-    if (f.size > 4 * 1024 * 1024) throw Error("Максимум 4 МиБ");
+    if (f.size > 4 * 1024 * 1024) throw Error("Maximum file size: 4 MiB");
     await send("file", { name: f.name, data: C.b64(await f.arrayBuffer()) });
     e.target.value = "";
   }
@@ -432,13 +470,13 @@ function App() {
   return html`<div class="layout">
     <aside>
       <a class="brand" href="/">◈ FarChat</a>
-      <p class="muted">Приватные разговоры.<br />Ключи только у участников.</p>
+      <p class="muted">Private conversations.<br />Keys stay with members.</p>
       ${
         unlocked &&
         html`<button disabled=${working} onClick=${run(create)}>
-            ＋ Новый чат</button
+            ＋ New chat</button
           ><button disabled=${working} onClick=${run(join)}>
-            Войти по ссылке
+            Join by link
           </button>
           <nav>
             ${Object.keys(state.rooms).map(
@@ -455,8 +493,8 @@ function App() {
                 </button>`,
             )}
           </nav>
-          <small>Ваш отпечаток</small><code>${account}</code
-          ><button onClick=${() => location.reload()}>Заблокировать</button>`
+          <small>Your room fingerprint</small><code>${account}</code
+          ><button onClick=${() => location.reload()}>Lock</button>`
       }
     </aside>
     <main>
@@ -464,19 +502,19 @@ function App() {
         <div>
           <small>END-TO-END ENCRYPTED · HYBRID PQ</small>
           <h1>
-            ${unlocked ? (activeRoom ? "Защищённый чат" : "Ваше пространство") : "Доступ к FarChat"}
+            ${unlocked ? (activeRoom ? "Secure chat" : "Your space") : "Unlock FarChat"}
           </h1>
         </div>
-        <span class="badge">HTTPS · без WebSocket</span>
+        <span class="badge">HTTPS · no WebSockets</span>
       </header>
       ${error && html`<p role="alert" class="error">${error}</p>`}${
         !unlocked
           ? html`<section class="welcome">
               <span class="symbol">◈</span>
-              <h2>Разговор остаётся между вами</h2>
+              <h2>Keep the conversation between you</h2>
               <p>
-                Пароль защищает ключи на этом устройстве. Сохраните его:
-                восстановление через сервер невозможно.
+                Your password protects keys on this device. Keep it safe: the
+                server cannot recover it.
               </p>
               <form
                 onSubmit=${(e) => {
@@ -485,7 +523,7 @@ function App() {
                 }}
               >
                 <label
-                  >Пароль локального хранилища<input
+                  >Local vault password<input
                     type="password"
                     minlength="12"
                     autocomplete="current-password"
@@ -493,35 +531,32 @@ function App() {
                     onInput=${(e) => setPassword(e.target.value)}
                     required /></label
                 ><button class="primary" disabled=${working}>
-                  ${working ? "Подготовка ключей…" : "Создать аккаунт / разблокировать"}
+                  ${working ? "Preparing keys…" : "Create vault / unlock"}
                 </button>
               </form>
               <small
-                >Устройство и загружаемый код должны быть доверенными.</small
+                >Your device and the application code must be trusted.</small
               >
             </section>`
           : !r
             ? html`<section class="welcome">
-                <h2>Начните новый разговор</h2>
-                <p>
-                  Создайте чат или используйте одноразовое приглашение
-                  участника.
-                </p>
+                <h2>Start a conversation</h2>
+                <p>Create a chat or use a member’s single-use invitation.</p>
               </section>`
             : html`<div class="toolbar">
                   <span
-                    >Эпоха ${r.epoch} · ${Object.keys(r.members || {}).length}
-                    участников ·
-                    ${r.key ? "Ключ получен" : "Ожидание одобрения"}</span
+                    >Epoch ${r.epoch} · ${Object.keys(r.members || {}).length}
+                    members ·
+                    ${r.key ? "Key received" : "Waiting for approval"}</span
                   ><button disabled=${working || !r.key} onClick=${run(invite)}>
-                    Пригласить</button
+                    Invite</button
                   ><button disabled=${working || !r.key} onClick=${run(rotate)}>
-                    Ротация ключа</button
+                    Rotate key</button
                   ><button
                     disabled=${working || !r.key}
                     onClick=${run(async () => {
                       const info = prompt(
-                        "Публичное описание (исчезнет через 30 секунд)",
+                        "Public description (expires after 30 seconds)",
                       );
                       if (info !== null)
                         await send(
@@ -531,29 +566,29 @@ function App() {
                         );
                     })}
                   >
-                    О себе
+                    About me
                   </button>
                 </div>
-                ${link && html`<section class="notice"><b>Одноразовая ссылка · 15 минут</b><textarea readonly value=${link}></textarea><button onClick=${run(() => navigator.clipboard.writeText(link))}>Копировать</button></section>`}${(
+                ${link && html`<section class="notice"><b>Single-use link · 15 minutes</b><textarea readonly value=${link}></textarea><button onClick=${run(() => navigator.clipboard.writeText(link))}>Copy</button></section>`}${(
                   r.pending || []
                 ).map(
                   (p) =>
                     html`<section class="notice">
-                      <p>Запрос на вступление: <code>${p.account}</code></p>
+                      <p>Join request: <code>${p.account}</code></p>
                       <button
                         disabled=${working}
                         onClick=${run(() => approve(p))}
                       >
-                        Сверить отпечаток и выдать ключ
+                        Verify fingerprint and share key
                       </button>
                     </section>`,
                 )}
                 <details>
-                  <summary>Участники и отпечатки</summary>
+                  <summary>Room pseudonyms and fingerprints</summary>
                   ${Object.keys(r.members || {}).map((a) => html`<p><code>${a}</code> ${r.profiles?.[a] || ""}</p>`)}
                 </details>
                 <section class="messages" aria-live="polite">
-                  ${!r.messages.length && html`<p class="empty">${r.key ? "Здесь появятся зашифрованные сообщения" : "Создатель приглашения должен выдать вам ключ"}</p>`}${r.messages.map((m) => html`<article class=${m.from === account ? "mine" : ""}><small>${m.from === account ? "Вы" : m.from.slice(0, 12)}</small>${m.type === "file" ? html`<button onClick=${() => download(m)}>↓ ${m.name}</button>` : html`<p>${m.type === "text" ? m.text : "Сигнал: " + m.type}</p>`}</article>`)}
+                  ${!r.messages.length && html`<p class="empty">${r.key ? "Encrypted messages will appear here" : "The inviter needs to share the key with you"}</p>`}${r.messages.map((m) => html`<article class=${m.from === account ? "mine" : ""}><small>${m.from === account ? "You" : "Member " + m.from.slice(0, 8)}</small>${m.type === "file" ? html`<button onClick=${() => download(m)}>↓ ${m.name}</button>` : html`<p>${m.type === "text" ? m.text : "Signal: " + m.type}</p>`}</article>`)}
                 </section>
                 <form
                   class="composer"
@@ -569,19 +604,19 @@ function App() {
                 >
                   <label class="attach"
                     >＋<input
-                      aria-label="Прикрепить файл"
+                      aria-label="Attach a file"
                       type="file"
                       disabled=${working || !r.key}
                       onChange=${(e) => run(() => file(e))()} /></label
                   ><input
-                    aria-label="Сообщение"
-                    placeholder="Напишите сообщение…"
+                    aria-label="Message"
+                    placeholder="Write a message…"
                     maxlength="20000"
                     value=${text}
                     onInput=${(e) => setText(e.target.value)}
                     disabled=${!r.key}
                   /><button class="primary" disabled=${working || !r.key}>
-                    Отправить
+                    Send
                   </button>
                 </form>`
       }

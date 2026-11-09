@@ -18,6 +18,6 @@ export async function verifyRotation(
     (members[d.from] && canonical(members[d.from]) !== canonical(notice.pub)) ||
     !(await verify(notice.pub, d, notice.signature))
   )
-    throw Error("Неверное уведомление о ротации");
+    throw Error("Invalid rotation notice");
   return d;
 }

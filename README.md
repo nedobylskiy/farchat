@@ -1,60 +1,75 @@
 # FarChat
 
-Компактный многопользовательский E2E-чат: Node.js 24+, Sequelize (SQLite/PostgreSQL), Preact PWA. Только HTTP-запросы: HTTPS в production, polling каждые 2,5 секунды. Сервер хранит публичные ключи, состав комнат, одноразовые приглашения и шифрованные события; секретных ключей и открытых сообщений у него нет.
+A compact multi-user end-to-end encrypted chat: Node.js 24+, Sequelize with SQLite or PostgreSQL, and a Preact progressive web app. Production traffic uses HTTPS polling every 2.5 seconds, without WebSockets. The server stores public cryptographic credentials, pseudonymous room membership, invitations, and encrypted events. It never receives message plaintext or private keys.
 
-Это работающая начальная реализация собственного протокола, **без независимого криптографического аудита**. Перед использованием для чувствительных данных необходимы аудит протокола и проверка развёртывания. Это не реализация MLS или Signal.
+This is an initial implementation of a custom protocol, **without an independent cryptographic audit**. Audit the protocol and deployment before using it for sensitive information. It does not implement MLS or Signal.
 
-## Запуск
+## Run locally
 
 ```sh
 npm ci
 npm run build
 npm start
-# http://localhost:3000 — localhost допускается для Web Crypto / service worker
+# Open http://localhost:3000
 ```
 
-Для разработки: `npm start` и в другом терминале `npm run dev` (Vite проксирует API). `npm test` запускает криптографические и интеграционные тесты, `npm run test:browser` — проверку двух браузерных клиентов (Chromium).
+Localhost is a secure context for Web Crypto and service workers. Use a modern browser with Ed25519 and X25519 Web Crypto support. For development, run `npm start` and `npm run dev` in separate terminals; Vite proxies API requests to the server.
 
-На каждом устройстве создаётся отдельный аккаунт. Пароль минимум 12 символов шифрует локальные ключи, а не служит паролем сервера. Серверное восстановление аккаунта не предусмотрено. Создайте чат, выдайте приглашение, откройте его в другом профиле браузера, разблокируйте клиент и нажмите «Войти по ссылке». Создатель ссылки должен быть онлайн для одобрения. Сверьте полный отпечаток вступающего по независимому каналу и выдайте ключ.
+Create or unlock a local vault with a password of at least 12 characters. Create a chat and share a single-use invitation. Open it in a separate browser profile, unlock the vault, and select **Join by link**. The inviter must approve the request and share the key. Verify both parties' full **room fingerprints** through an independent channel. The server cannot recover a lost password or identity.
 
-## HTTPS и база данных
+## Pseudonymous room membership
 
-Переменные окружения:
+Each new room or invitation admission uses an independently generated identity: separate signing keys, DH keys, post-quantum keys, and a random-looking fingerprint. There is no global user ID shared between rooms. The client keeps the association between its room identities only in its encrypted local vault. Unlocking the vault does not register or send a master identity to the server.
 
-| Переменная            | Назначение                                                        |
-| --------------------- | ----------------------------------------------------------------- |
-| `PORT`, `HOST`        | По умолчанию `3000`, `127.0.0.1`                                  |
-| `SQLITE_PATH`         | По умолчанию `farchat.sqlite`                                     |
-| `DATABASE_URL`        | `postgres://user:password@localhost/farchat`; включает PostgreSQL |
-| `TLS_CERT`, `TLS_KEY` | Пути PEM для встроенного HTTPS                                    |
-| `PUBLIC_ORIGIN`       | Например `https://chat.example.org`, проверка Origin              |
-| `ADMIN_TOKEN`         | Независимый длинный случайный токен аварийного удаления           |
-| `NODE_ENV`            | `production` требует TLS или HTTPS origin за reverse proxy        |
+The server binds a credential to one room and rejects attempts to reuse it in another room. Membership, invitations, authorship, revocations, and key envelopes use these room-specific fingerprints. Public-key records accept only the four cryptographic fields (`sign`, `dh`, `kem`, `pq`); names, email addresses, and other profile fields are rejected. The interface displays pseudonyms such as `Member ABC123xy`; full fingerprints remain available for verification and revocation.
 
-В production задайте `PUBLIC_ORIGIN`, используйте HTTPS на всей цепочке до доверенного reverse proxy либо встроенный HTTPS. Прокси должен ограничивать частоту запросов, число соединений, размер тела (12 МиБ), таймауты и доступ к `/api/admin/`. Не публикуйте внутренний HTTP-порт. При TLS termination на прокси включите HSTS там. Не логируйте тела запросов, invite URL, Authorization и X-Farchat-Auth. Фрагмент приглашения удаляется из адресной строки сразу после чтения.
+An optional **About me** description is encrypted and relayed as a temporary signal to current room members. It is not part of the roster or public-key record and is not saved in the database or local vault. The relay retains its ciphertext in memory for up to 30 seconds. Reusing identifying information in descriptions can voluntarily reveal links between rooms.
 
-Для нескольких процессов используйте PostgreSQL; SQLite предназначен для одного процесса. Изменения комнаты сериализуются транзакцией и блокировкой строки. Для серьёзного развёртывания замените первоначальный `sync()` версионированными миграциями, настройте квоты и очистку просроченных приглашений/неиспользуемых аккаунтов. PostgreSQL поддерживается конфигурацией, интеграционные тесты здесь выполняются на SQLite.
+This provides **pseudonymity, not network anonymity**. The server still sees the membership graph within each room, public keys, IP addresses, request timing, sizes, event types, and routing. It may correlate rooms using network observations. Hiding this metadata requires a separate anonymity transport and additional protocol design.
 
-## Протокол v1
+### Existing installations
 
-- Личность: Ed25519 + ML-DSA-65 для двойной подписи; X25519 + ML-KEM-768 для получения ключей. ID аккаунта — SHA-256 канонического JSON публичного набора ключей. Подмена ключа меняет ID.
-- Общий ключ эпохи: 32 случайных байта на клиенте. AES-256-GCM, случайный 96-битный nonce на сообщение. AAD связывает версию, комнату, эпоху, автора, тип и ID сообщения. Шифротекст вместе с контекстом подписывается обоими алгоритмами.
-- Передача ключа: одноразовая X25519-пара отправителя + статический X25519 получателя и ML-KEM-768 encapsulation получателю. HKDF-SHA-256 от обоих секретов с контекстом конверта выводит AES-256-GCM ключ. Конверт подписан и адресован одному аккаунту/комнате/эпохе.
-- Приглашение: подписанные ID, комната, эпоха, создатель, срок. Клиент проверяет подпись и отпечаток создателя; сервер дополнительно проверяет членство, подпись, эпоху и срок. По умолчанию срок 15 минут, максимум сутки. Первое предъявление атомарно расходует ссылку и создаёт заявку. Создатель ещё раз проверяет подпись и выдаёт ключ вручную. Ссылка является bearer capability: перехвативший её может первым занять заявку; сверка отпечатка перед одобрением обязательна.
-- Любой действующий участник может создать собственное приглашение и передать общий ключ. Выдаёт ключ создатель конкретной ссылки; другим участникам для выдачи нужно создать свою ссылку. Старые сообщения текущей эпохи доступны новому участнику.
-- Запросы подписывают метод, полный путь/query, JSON тела, аккаунт, timestamp и nonce. Окно 60 секунд; использованные nonce записываются в БД. Часы клиентов должны быть синхронизированы. ID сообщений уникален в пределах комнаты и автора.
-- Типы событий расширяемы. Сейчас `text`, `file`, временный `profile`; неизвестные типы отображаются как сигналы. Файлы до 4 МиБ шифруются вместе с именем и содержимым, передаются как base64 в шифрованном событии. Потоковой загрузки и возобновления нет.
-- Публичное описание профиля вводится вручную и передаётся как шифрованный временный сигнал. Открытое описание не попадает в БД и локальное хранилище. Ретранслятор удерживает шифротекст в RAM до 30 секунд; офлайн-участники его не получают. RAM-сигналы рассчитаны на один процесс, для нескольких процессов нужен временный pub/sub.
+The new `credentialScopes` table is created automatically. Existing vaults remain readable: legacy room credentials are preserved to avoid losing access to messages or pending revocation notices. Previously shared identities cannot become unlinkable retroactively. To obtain separate identities for existing rooms, use a fresh browser profile or cleared vault, join with new invitations, verify the new room fingerprints, and revoke the old credentials. Existing database records and backups may retain historical links. New rooms always use fresh credentials.
 
-Классическая криптография использует Web Crypto, доступный в Node.js и браузерах. Небольшая `@noble/post-quantum` нужна для ML-KEM/ML-DSA, поскольку браузерный Web Crypto не предоставляет переносимого PQ API. Сервер не выполняет расшифрование. JS клиента вместе с PQ-кодом занимает около 21 КБ gzip (см. `npm run build`).
+## HTTPS and storage
 
-## Ротация и компрометация
+| Variable              | Purpose                                                                     |
+| --------------------- | --------------------------------------------------------------------------- |
+| `PORT`, `HOST`        | Default: `3000`, `127.0.0.1`                                                |
+| `SQLITE_PATH`         | Default: `farchat.sqlite`                                                   |
+| `DATABASE_URL`        | `postgres://user:password@localhost/farchat`; enables PostgreSQL            |
+| `TLS_CERT`, `TLS_KEY` | PEM file paths for built-in HTTPS                                           |
+| `PUBLIC_ORIGIN`       | For example `https://chat.example.org`; checks request Origin               |
+| `ADMIN_TOKEN`         | Independent, long random emergency deletion token                           |
+| `NODE_ENV`            | `production` requires TLS or an HTTPS origin behind a trusted reverse proxy |
 
-Любой участник может инициировать ротацию и перечислить аккаунты для исключения. Клиент генерирует новый ключ, делает отдельный конверт каждому оставшемуся участнику, сервер атомарно повышает эпоху и удаляет исключённых. Нельзя исключить себя. Старые приглашения и заявки аннулируются. Конкурирующая ротация отклоняется по номеру эпохи; необходимо обновить состояние и повторить.
+Set `PUBLIC_ORIGIN` in production. Use built-in HTTPS or a trusted HTTPS reverse proxy, keep the internal HTTP port private, and enable HSTS at the TLS terminator. Apply rate limits, connection limits, a 12 MiB body limit, timeouts, quotas, and restricted access to `/api/admin/`. Do not log request bodies, invitation links, `Authorization`, or `X-Farchat-Auth`. The invitation fragment is removed from the address bar as soon as it is read.
 
-Старые шифрованные сообщения остаются на сервере; конверты старых ключей удаляются в транзакции ротации, чтобы их нельзя было снова получить через API. Честные клиенты удаляют старый ключ и локальное представление истории. Офлайн-клиент удалит ключ при следующей успешной синхронизации; исключённый получает подписанное уведомление `rotation` с `revoked: true`, проверяет его и удаляет комнату из локального хранилища. Без сети немедленное удаление недостижимо. Ротация не отзовёт уже скопированные сообщения, ключи, файлы или резервные копии.
+SQLite is intended for one server process. Use PostgreSQL for multiple processes; room mutations run in transactions with row locks. Production deployments should replace initial `sync()` schema creation with versioned migrations and add cleanup for expired invitations and unused credentials. PostgreSQL is configurable; the integration suite currently exercises SQLite.
 
-Сервер может аварийно удалить шифрованную историю и все конверты комнаты:
+Temporary signals are held by a single process. Multiple processes need an ephemeral pub/sub relay for these signals.
+
+## Protocol
+
+- **Room identity:** Ed25519 + ML-DSA-65 dual signatures; X25519 + ML-KEM-768 key exchange. A credential fingerprint is SHA-256 of the canonical public-key JSON. Each room gets an independent key set.
+- **Epoch key:** a client generates 32 random bytes. AES-256-GCM uses a random 96-bit nonce per event. Authenticated context binds the protocol version, room, epoch, sender, event ID, and type. Both signature algorithms authenticate the ciphertext and context.
+- **Key delivery:** the sender uses an ephemeral X25519 key pair and the recipient's static X25519 and ML-KEM-768 public keys. HKDF-SHA-256 combines both shared secrets with the envelope context to derive an AES-256-GCM wrapping key. The envelope is signed and bound to one recipient, room, and epoch.
+- **Invitations:** signed ID, room, epoch, issuer, and expiry. Default lifetime: 15 minutes; maximum: 24 hours. The client checks the signature and issuer fingerprint. The server checks membership, signature, epoch, and expiry. The first claim atomically consumes the link and creates a pending request. The issuer verifies the claimant's fingerprint and explicitly approves key delivery. A stolen link can be claimed first; out-of-band verification is essential.
+- **Admission:** any current member can create an invitation and share the current key. The issuer of a particular invitation approves its request. New members can read existing messages from the current epoch.
+- **Request authentication:** dual signatures bind the HTTP method, complete path/query, JSON body, room credential, timestamp, and nonce. The acceptance window is 60 seconds; used nonces are persisted. Client clocks must be synchronized. Message IDs are unique per room and sender.
+- **Extensible events:** `text`, `file`, and temporary `profile` are implemented. Unknown types are displayed as signals. Files up to 4 MiB are encrypted together with their names and carried as base64 inside encrypted events. Streaming and resumable uploads are not implemented.
+
+Classical primitives use Web Crypto in Node.js and browsers. `@noble/post-quantum` supplies ML-KEM and ML-DSA because browsers do not expose a portable native post-quantum API. The server never decrypts content. The client JavaScript, including post-quantum cryptography, is approximately 22 KiB gzip; see `npm run build` for the current size.
+
+## Rotation and compromise
+
+Any member can rotate the epoch key and list room fingerprints to exclude. The client signs a rotation notice, generates a new key, and wraps it separately for every remaining member. The server atomically advances the epoch, removes excluded members, invalidates old invitations and pending requests, and deletes old key envelopes. Self-exclusion is rejected. Concurrent rotations are checked against the current epoch; only one succeeds.
+
+Old message ciphertext remains on the server without re-encryption. Honest clients delete the old key and local conversation when they observe the new epoch. Offline clients do so after synchronization; deletion cannot occur while they are disconnected. Rotation cannot erase copied messages, keys, files, or backups.
+
+A revoked credential receives a persistent signed `rotation` notice in a `{revoked: true, rotation: ...}` response, even after later rotations or server restarts. It receives no new key envelopes, history, or current roster. After verification the client removes the room, its key, and its private room credential from the local vault. Requests using that credential cannot write to the room. Retained members receive the latest rotation notice and current key envelope separately from history pagination, regardless of the `after` cursor. Explicit admission through a new invitation clears an existing revocation for that credential.
+
+An operator can permanently close a room and delete its encrypted history and envelopes:
 
 ```sh
 curl https://chat.example.org/api/admin/compromise \
@@ -63,20 +78,29 @@ curl https://chat.example.org/api/admin/compromise \
   --data '{"room":"ROOM_ID"}'
 ```
 
-Комната становится необратимо закрытой. При следующем polling клиенты удаляют локальный ключ и переписку. Это доверенная аварийная команда оператора, а не доказательство компрометации. Для продолжения создайте новую комнату.
+Clients delete the local room on their next synchronization. This is a trusted operator command, not cryptographic evidence of compromise. Create a new room to continue chatting.
 
-Уведомление об отзыве хранится в отдельной таблице `revocations` и доступно только соответствующему аутентифицированному аккаунту, даже после перезапуска сервера и последующих ротаций. В ответе нет конвертов ключей, истории или текущего состава комнаты. Участнику, сохранившему доступ, последнее подписанное уведомление и актуальный конверт возвращаются отдельно от страницы истории и независимо от `after`. Повторное вступление по новому приглашению с явной выдачей ключа снимает прежний отзыв.
+## Verification
 
-Синтетические тесты в `test/rotation.test.js` проверяют пропуск нескольких эпох, более 100 старых событий перед новой эпохой, курсор за пределами истории, отзыв во время отсутствия клиента и перезапуск сервера, запрет записи после отзыва, аннулирование приглашений и заявок, повторное вступление, подмену уведомления и конкурентные ротации. Браузерный тест отключает клиент от сети на время ротаций и отзыва, затем проверяет уведомление, исчезновение старой истории и отсутствие комнаты в расшифрованном локальном хранилище после синхронизации.
+```sh
+npm test
+npx playwright install chromium
+npm run test:browser
+# Or use an existing browser: CHROMIUM_PATH=/usr/bin/chromium npm run test:browser
+```
 
-## Границы защиты
+The cryptographic and API suites cover dual signatures, hybrid key wrapping, context binding, invitations, encrypted files, nonce replay, rotation, exclusion, emergency deletion, missed epochs, history pagination, durable offline revocation, stale invitations, readmission, tampered notices, concurrent rotations, and room-identity isolation.
 
-E2E защищает содержимое от сервера хранения при доверенном клиентском коде. Сервер видит публичные ключи, участников, IP, время, тип события, размеры и маршрутизацию. Злонамеренный сервер может задерживать/скрывать события, раскалывать представление состава комнаты и отказывать в обслуживании. Полноценного консенсуса о составе, key transparency и криптографически проверяемого журнала эпох пока нет. Отпечатки нужно сверять вне сервера, в том числе отпечаток приглашающего.
+The browser suite uses independent browser profiles. It tests bidirectional chat, attachments, reloads, missed rotations while offline, delayed revocation, deletion from the encrypted vault, mobile layout, offline application loading, and independent identities across rooms.
 
-PWA, загруженная с захваченного сервера, может украсть ключи после разблокировки; CSP и шифрование диска этого не предотвращают. Для недоверенного хостинга нужен независимо подписанный/проверенный клиент с отдельным доверенным каналом обновлений. XSS, вредоносные расширения, захваченная ОС, доступ к разблокированному клиенту находятся вне гарантий E2E.
+## Security boundaries
 
-Ключи шифруются в IndexedDB через PBKDF2-SHA-256 (600000 итераций, случайная соль) и AES-GCM. История и профиль в открытом виде не сохраняются клиентом; история восстанавливается с сервера. Ключи текущей эпохи сохраняются зашифрованными. «Заблокировать» перезагружает страницу. JavaScript/IndexedDB/SSD не дают гарантии физического стирания ключей. Нет автоматической блокировки по таймауту, переноса аккаунта или резервного экспорта.
+E2E protects content from the storage server only when client code and devices are trusted. A malicious server may delay or hide events, split clients' views of membership, or deny service. Full membership consensus, key transparency, and a cryptographically verified epoch log are not implemented. Verify room fingerprints independently, including the inviter's fingerprint.
 
-Гибридная схема учитывает запись трафика для будущего квантового анализа. Но статические ключи получателя и один общий ключ эпохи не дают прямой секретности на каждое сообщение: последующий захват личных ключей позволяет вскрывать записанные конверты. Нет double ratchet/MLS и автоматического восстановления после компрометации. Для восстановления нужны исключение скомпрометированной личности, новые ключи и ротация доверенным участником.
+A PWA served by a compromised host can steal keys after unlocking. CSP and vault encryption do not prevent malicious application updates. Untrusted hosting requires an independently signed or verified client and a separate trusted update channel. XSS, malicious extensions, a compromised OS, and access to an unlocked device are outside the E2E guarantees.
 
-Service worker кэширует только приложение; API не кэшируется. Работа без сети ограничена оболочкой интерфейса. Вложения скачиваются как файлы без HTML-превью, однако их открытие внешними программами требует доверия отправителю.
+Private keys and current epoch keys are encrypted in IndexedDB using PBKDF2-SHA-256 (600,000 iterations, a random salt) and AES-GCM. Message history and descriptions are not persisted as plaintext by the client; history is fetched from the server. **Lock** reloads the page. JavaScript, IndexedDB, and SSD storage cannot guarantee physical key erasure. Automatic idle locking, identity transfer, and backup export are not implemented.
+
+The hybrid construction addresses recording traffic for future quantum analysis. Static recipient keys and a shared epoch key do not provide per-message forward secrecy: later compromise of recipient private keys can decrypt previously recorded key envelopes. There is no double ratchet, MLS, or automatic recovery after compromise. Recovery requires excluding compromised room identities, creating fresh credentials where needed, and rotating through a trusted member.
+
+The service worker caches the application shell and static assets, never API responses. Offline operation is limited to that shell. Attachments download as files without HTML previews; opening them in external applications still requires trust in their sender.
