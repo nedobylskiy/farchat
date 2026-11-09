@@ -75,7 +75,11 @@ npx wrangler secret put ADMIN_TOKEN
 
 The configuration includes the `CHAT` Durable Object binding, its initial SQLite migration, and the `ASSETS` binding for `dist/`. Cloudflare handles HTTPS. Requests default to a same-origin check; optionally set `PUBLIC_ORIGIN` as a Worker variable for a specific public origin. Keep secrets out of `wrangler.jsonc`; local secrets can be supplied in the ignored `.dev.vars` file.
 
-The configured 30,000 ms CPU limit is intended for the Workers Paid plan, since post-quantum verification and large attachments can exceed free-tier CPU budgets. Review Cloudflare billing and platform limits before deploying. The local runtime validates API and storage behavior but does not reproduce production quotas or billing.
+The default `wrangler.jsonc` does not set a custom CPU limit and can be submitted to a Workers Free account. Cloudflare rejects any explicit `limits.cpu_ms` setting on Free, even when it would otherwise fit a platform limit (API error `100328`). If a dashboard build failed with that error, rebuild the latest commit using `npm run worker:deploy` or the default `npx wrangler deploy` command.
+
+For Workers Paid, `npm run worker:deploy:paid` uses `wrangler.paid.jsonc` with a 30,000 ms CPU limit. Both configurations target the same Worker name, Durable Object class, binding, and migration, so selecting the paid configuration does not create a separate application or intentionally reset storage. Keep those shared settings synchronized when editing the files, and do not select the paid configuration on Free.
+
+Removing the explicit limit fixes deployment validation; it does not increase Free runtime quotas. Post-quantum verification and large attachments may exceed available CPU, storage, or request budgets. Review Cloudflare billing and platform limits and verify real workloads on the selected plan. The local runtime validates API and storage behavior but does not reproduce production quotas or billing.
 
 ### Persistence and limits
 

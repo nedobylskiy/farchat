@@ -14,6 +14,7 @@
     "test:browser": "npm run build && node test/browser.mjs",
     "worker:dev": "npm run build && wrangler dev --local",
     "worker:deploy": "npm run build && wrangler deploy",
+    "worker:deploy:paid": "npm run build && wrangler deploy --config wrangler.paid.jsonc",
     "worker:check": "npm run build && wrangler deploy --dry-run --outdir .wrangler/worker",
     "test:worker": "npm run worker:check && node --test test/worker/*.test.js",
     "test:worker:browser": "npm run build && node scripts/test-worker-browser.js"
