@@ -3,3 +3,6 @@ dist/
 *.sqlite*
 .env
 test-results/
+
+.wrangler/
+.dev.vars*

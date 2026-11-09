@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "farchat",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none",
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "CHAT", "class_name": "ChatState" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ChatState"] }],
+  "limits": { "cpu_ms": 30000 },
+  "observability": { "enabled": false },
+}

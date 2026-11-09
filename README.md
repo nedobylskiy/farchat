@@ -49,6 +49,46 @@ SQLite is intended for one server process. Use PostgreSQL for multiple processes
 
 Temporary signals are held by a single process. Multiple processes need an ephemeral pub/sub relay for these signals.
 
+## Cloudflare Workers
+
+Workers is an additional deployment mode. The Node.js + Sequelize + SQLite/PostgreSQL server remains available. Both runtimes use the same HTTP validation and cryptographic protocol handlers.
+
+The Worker serves the built PWA through a static assets binding and routes API requests to a SQLite-backed Durable Object. Sequelize, native SQLite modules, Node HTTP servers, and external PostgreSQL connections are not included in the Worker bundle. Durable Object storage persists credentials, pseudonymous membership, encrypted history, replay nonces, and revocation notices across restarts.
+
+```sh
+npm ci
+npm run worker:dev        # Build the PWA and start local Wrangler, usually on :8787
+npm run worker:check      # Build and validate the deployment without uploading it
+npm run test:worker      # Exercise the bundled Worker in the local Cloudflare runtime
+npm run test:worker:browser # Run the full browser scenario against local Wrangler
+```
+
+For deployment, select your Cloudflare account, review `wrangler.jsonc`, and run:
+
+```sh
+npx wrangler login
+npm run worker:deploy
+# Optional: enable the operator's emergency deletion endpoint.
+# Enter a long random token at Wrangler's hidden prompt.
+npx wrangler secret put ADMIN_TOKEN
+```
+
+The configuration includes the `CHAT` Durable Object binding, its initial SQLite migration, and the `ASSETS` binding for `dist/`. Cloudflare handles HTTPS. Requests default to a same-origin check; optionally set `PUBLIC_ORIGIN` as a Worker variable for a specific public origin. Keep secrets out of `wrangler.jsonc`; local secrets can be supplied in the ignored `.dev.vars` file.
+
+The configured 30,000 ms CPU limit is intended for the Workers Paid plan, since post-quantum verification and large attachments can exceed free-tier CPU budgets. Review Cloudflare billing and platform limits before deploying. The local runtime validates API and storage behavior but does not reproduce production quotas or billing.
+
+### Persistence and limits
+
+This initial adapter uses **one Durable Object per deployment**, named `deployment-v1`, as the transaction coordinator. All API requests are serialized through that object. This gives atomic invitation claims, credential scopes, message deduplication, and key rotation; it is a throughput bottleneck and is intended for modest deployments. Horizontal distribution across rooms needs a separate coordination design. Do not rename the object, binding, or class as a way to upgrade storage: doing so can detach existing data.
+
+Cryptographic validation completes before any writes are applied. Successful changes are committed together with `transactionSync()`. Failed claims, duplicate messages, and rejected rotations cannot partially modify state. Temporary profile ciphertext stays only in that object's memory and may disappear on eviction or restart; it is never written to durable storage.
+
+Encrypted JSON values are split into 128 KiB text chunks to stay below SQLite cell/row limits, including for 4 MiB file attachments. History pages contain up to 100 events and target an 8 MiB response budget; a single larger valid event is still returned. The client continues using the last received event ID. Requests retain the common 12 MiB limit. Large histories and frequent 2.5-second polling incur Durable Object request and SQL read/write charges.
+
+Wrangler keeps local state in `.wrangler/`; production data is stored by Cloudflare. These databases are **separate from Node.js SQLite/PostgreSQL**. Automatic migration between deployment modes is not implemented. Use a new room for a new installation, or implement and verify a dedicated migration before switching an existing chat's origin. Durable Object persistence and provider backups do not guarantee physical deletion of older keys or data.
+
+Apply Cloudflare rate limits and access restrictions, particularly to the admin endpoint. No deployment is performed by the test or dry-run commands.
+
 ## Protocol
 
 - **Room identity:** Ed25519 + ML-DSA-65 dual signatures; X25519 + ML-KEM-768 key exchange. A credential fingerprint is SHA-256 of the canonical public-key JSON. Each room gets an independent key set.
@@ -90,6 +130,8 @@ npm run test:browser
 ```
 
 The cryptographic and API suites cover dual signatures, hybrid key wrapping, context binding, invitations, encrypted files, nonce replay, rotation, exclusion, emergency deletion, missed epochs, history pagination, durable offline revocation, stale invitations, readmission, tampered notices, concurrent rotations, and room-identity isolation.
+
+The Worker runtime suite additionally checks concurrent invitation claims, persistent rotation and revocation after a runtime restart, nonce replay, encrypted 4 MiB file storage, transient profile loss on restart, emergency deletion, origin enforcement, and request size limits.
 
 The browser suite uses independent browser profiles. It tests bidirectional chat, attachments, reloads, missed rotations while offline, delayed revocation, deletion from the encrypted vault, mobile layout, offline application loading, and independent identities across rooms.
 

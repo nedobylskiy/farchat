@@ -3,9 +3,10 @@ import { createApp } from "../server/app.js";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import * as C from "../shared/crypto.js";
-const app = await createApp({ storage: ":memory:" });
-const server = app.listen(0, "127.0.0.1");
-await once(server, "listening");
+const externalOrigin = process.env.BROWSER_BASE_URL;
+const app = externalOrigin ? null : await createApp({ storage: ":memory:" });
+const server = app?.listen(0, "127.0.0.1");
+if (server) await once(server, "listening");
 const browser = await chromium.launch({
   headless: true,
   ...(process.env.CHROMIUM_PATH
@@ -13,7 +14,7 @@ const browser = await chromium.launch({
     : {}),
 });
 try {
-  const origin = "http://127.0.0.1:" + server.address().port;
+  const origin = externalOrigin || "http://127.0.0.1:" + server.address().port;
   const alice = await browser.newContext(),
     bob = await browser.newContext();
   const a = await alice.newPage(),
@@ -28,7 +29,7 @@ try {
   }
   await a.goto(origin);
   await unlock(a);
-  assert.equal(await app.db.models.account.count(), 0); // Unlocking is local only.
+  if (app) assert.equal(await app.db.models.account.count(), 0); // Unlocking is local only.
   await a.getByRole("button", { name: "＋ New chat" }).click();
   await a.getByText("Key received", { exact: false }).waitFor();
   const firstRoomAccount = await a.locator("aside > code").textContent();
@@ -36,7 +37,7 @@ try {
   const link = await a.locator("textarea").inputValue();
   await b.goto(link);
   await unlock(b);
-  assert.equal(await app.db.models.account.count(), 1);
+  if (app) assert.equal(await app.db.models.account.count(), 1);
   await b.getByRole("button", { name: "Join by link" }).click();
   await b.waitForResponse(
     async (response) =>
@@ -157,9 +158,9 @@ try {
   }, firstRoomAccount);
   const secondRoomAccount = await a.locator("aside > code").textContent();
   assert.notEqual(secondRoomAccount, firstRoomAccount);
-  assert.equal(await app.db.models.credentialScope.count(), 3);
+  if (app) assert.equal(await app.db.models.credentialScope.count(), 3);
   const nav = await a.locator("nav button.selected").textContent();
-  const accountCount = await app.db.models.account.count();
+  const accountCount = app ? await app.db.models.account.count() : null;
   await a.reload();
   await unlock(a);
   await a.locator("nav button").filter({ hasText: nav.trim() }).click();
@@ -168,13 +169,13 @@ try {
       document.querySelector("aside > code")?.textContent === expected,
     secondRoomAccount,
   );
-  assert.equal(await app.db.models.account.count(), accountCount);
+  if (app) assert.equal(await app.db.models.account.count(), accountCount);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: two browser identities, invite, approval, bidirectional E2E, reload, rotation, attachment download, mobile layout, offline PWA shell, missed rotations, delayed revocation, durable local erasure, independent room identities",
   );
 } finally {
   await browser.close();
-  await new Promise((r) => server.close(r));
-  await app.db.close();
+  if (server) await new Promise((r) => server.close(r));
+  if (app) await app.db.close();
 }

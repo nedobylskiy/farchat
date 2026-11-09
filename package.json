@@ -11,7 +11,12 @@
     "build": "vite build && node scripts/build-sw.js",
     "start": "node server/index.js",
     "test": "node --test test/*.test.js",
-    "test:browser": "npm run build && node test/browser.mjs"
+    "test:browser": "npm run build && node test/browser.mjs",
+    "worker:dev": "npm run build && wrangler dev --local",
+    "worker:deploy": "npm run build && wrangler deploy",
+    "worker:check": "npm run build && wrangler deploy --dry-run --outdir .wrangler/worker",
+    "test:worker": "npm run worker:check && node --test test/worker/*.test.js",
+    "test:worker:browser": "npm run build && node scripts/test-worker-browser.js"
   },
   "dependencies": {
     "@noble/post-quantum": "^0.5.4",
@@ -23,8 +28,10 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",
+    "miniflare": "^5.20261109.0-beta",
     "prettier": "^3.9.10",
-    "vite": "^7.1.0"
+    "vite": "^7.1.0",
+    "wrangler": "^4.159.0"
   },
   "overrides": {
     "sequelize": {
