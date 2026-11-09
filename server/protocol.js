@@ -1,3 +1,4 @@
+import { INVITATION_LIFETIME_MS } from "../shared/policy.js";
 import {
   verify,
   fingerprint,
@@ -142,12 +143,23 @@ export function createProtocol({ store, adminToken, signals }) {
       const room = await t.getRoom(match[1]);
       if (!room) fail(404, "Room missing");
       const currentMember = await t.isMember(room.id, me);
-      if (!currentMember) {
+      const withdrawing =
+        !currentMember &&
+        method === "POST" &&
+        body?.action === "leave" &&
+        (await t.hasPending(room.id, me));
+      if (!currentMember && !withdrawing) {
         if (method === "GET" && (await t.hasPending(room.id, me)))
           return { admissionPending: true, epoch: room.epoch };
         const revocation =
-          method === "GET" && (await t.getRevocation(room.id, me));
-        if (revocation) return { revoked: true, rotation: revocation.notice };
+          (method === "GET" ||
+            (method === "POST" && body?.action === "leave")) &&
+          (await t.getRevocation(room.id, me));
+        if (revocation) {
+          if (revocation.notice.data.type === "leave")
+            return { left: true, departure: revocation.notice };
+          return { revoked: true, rotation: revocation.notice };
+        }
         fail(403, "Access denied");
       }
       if (room.destroyed) return { destroyed: true, epoch: room.epoch };
@@ -166,7 +178,10 @@ export function createProtocol({ store, adminToken, signals }) {
           "rotation",
           room.epoch,
         );
+        const departure = await t.latestEvent(room.id, "leave", room.epoch);
         return {
+          rotationRequired: Boolean(departure),
+          departure: departure?.payload || null,
           rotation: latestRotation?.payload || null,
           key: latestKey,
           signals: signals.get(room.id),
@@ -193,6 +208,48 @@ export function createProtocol({ store, adminToken, signals }) {
               : null,
           payload,
         });
+      if (body.action === "leave") {
+        const d = body.departure?.data;
+        if (
+          d?.v !== 1 ||
+          d.type !== "leave" ||
+          d.room !== room.id ||
+          d.epoch !== room.epoch ||
+          d.from !== me ||
+          !(await verify(account.pub, d, body.departure.signature))
+        )
+          fail(400, "Invalid departure notice");
+        const departure = {
+          data: d,
+          signature: body.departure.signature,
+          pub: account.pub,
+        };
+        await t.deletePending(room.id, me);
+        await t.deleteRevocation(room.id, me);
+        await t.addRevocation(room.id, me, departure);
+        if (currentMember) {
+          await t.removeMembers(room.id, [me]);
+          await t.deleteInvites(room.id);
+          await t.deletePending(room.id);
+          t.afterCommit(() => signals.clear(room.id));
+          if (members.length === 1) {
+            await t.deleteEvents(room.id);
+            await t.updateRoom(room.id, {
+              epoch: room.epoch + 1,
+              destroyed: true,
+            });
+          } else {
+            await t.deleteEvents(room.id, "key");
+            await emit("leave", departure);
+          }
+        }
+        return { left: true, departure };
+      }
+      if (
+        body.action !== "rotate" &&
+        (await t.latestEvent(room.id, "leave", room.epoch))
+      )
+        fail(409, "A member left. Rotate the key before continuing.");
       if (body.action === "invite") {
         const ticket = body.ticket,
           d = ticket?.data;
@@ -206,7 +263,7 @@ export function createProtocol({ store, adminToken, signals }) {
           d.id.length > 100 ||
           !Number.isSafeInteger(d.expires) ||
           d.expires <= Date.now() ||
-          d.expires > Date.now() + 86400000 ||
+          d.expires > auth.time + INVITATION_LIFETIME_MS ||
           !(await verify(account.pub, d, ticket.signature))
         )
           fail(400, "Invalid invitation");

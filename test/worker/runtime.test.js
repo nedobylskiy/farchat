@@ -387,3 +387,20 @@ test("Workers runtime: headers, origin checks, malformed JSON and body limits", 
   });
   assert.equal(huge.status, 413);
 });
+
+test("Workers runtime: seven-day invitations and secure departure lifecycle", async (t) => {
+  const { membershipScenario } = await import("../membership-scenarios.js");
+  const f = await fixture(t);
+  await membershipScenario({
+    request: f.request,
+    owner: f.owner,
+    guest: f.guest,
+    outsider: f.outsider,
+    room: f.room,
+    path: f.path,
+    initialKey: f.key,
+  });
+  await f.restart();
+  assert.equal((await f.request(f.owner, f.path)).body.left, true);
+  assert.equal((await f.request(f.guest, f.path)).body.left, true);
+});

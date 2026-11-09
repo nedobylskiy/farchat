@@ -3,6 +3,8 @@ import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import htm from "htm";
 import * as C from "../shared/crypto.js";
 import * as storage from "./storage.js";
+import { verifyDeparture } from "../shared/departure.js";
+import { INVITATION_LIFETIME_MS } from "../shared/policy.js";
 import { verifyRotation } from "../shared/rotation.js";
 import "./style.css";
 import {
@@ -171,6 +173,30 @@ async function publishProfile(room) {
     throw error;
   }
 }
+async function renewAfterDeparture(room, epoch, members) {
+  const { identity, account } = state.rooms[room].credential,
+    key = C.random();
+  const data = {
+    v: 1,
+    type: "rotation",
+    room,
+    epoch: epoch + 1,
+    from: account,
+    exclude: [],
+  };
+  const envelopes = await Promise.all(
+    Object.entries(members).map(([to, pub]) =>
+      envelope(room, epoch + 1, to, pub, key),
+    ),
+  );
+  await api("/api/rooms/" + room, {
+    action: "rotate",
+    epoch,
+    exclude: [],
+    rotation: { data, signature: await C.sign(identity, data) },
+    envelopes,
+  });
+}
 async function poll() {
   if (busy || !vaultKey || !activeRoom) return;
   busy = true;
@@ -182,6 +208,18 @@ async function poll() {
     const data = await api(
       "/api/rooms/" + room + "?after=" + (local.cursor || 0),
     );
+    if (data.left) {
+      await verifyDeparture(data.departure, {
+        room,
+        account,
+        members: local.members,
+      });
+      delete state.rooms[room];
+      if (activeRoom === room) activeRoom = "";
+      await save();
+      redraw("You left this chat. Local keys and conversation were removed.");
+      return;
+    }
     if (data.admissionPending) {
       local.key = null;
       local.messages = [];
@@ -221,13 +259,37 @@ async function poll() {
       )
         throw Error("Member key substitution detected");
     }
+    if (data.epoch < local.epoch) throw Error("Epoch rollback detected");
+    if (data.rotationRequired) {
+      await verifyDeparture(data.departure, {
+        room,
+        epoch: data.epoch,
+        members: local.members,
+      });
+      local.key = null;
+      local.messages = [];
+      local.profiles = {};
+      local.members = members;
+      local.epoch = data.epoch;
+      local.lastProfileSent = 0;
+      await save();
+      try {
+        await renewAfterDeparture(room, data.epoch, members);
+      } catch (error) {
+        // Membership may have been revoked while renewal was in flight. Let
+        // the next GET deliver its signed departure/revocation receipt.
+        if (error.status !== 409 && error.status !== 403) throw error;
+      }
+      redraw();
+      return;
+    }
     if (data.epoch > 1)
       await verifyRotation(data.rotation, {
         room,
         epoch: data.epoch,
         members: local.members,
       });
-    if (data.epoch < local.epoch) throw Error("Epoch rollback detected");
+
     if (data.epoch > local.epoch) {
       local.key = null;
       local.messages = [];
@@ -685,7 +747,7 @@ function App() {
       room: activeRoom,
       epoch: r.epoch,
       issuer: account,
-      expires: Date.now() + 15 * 60000,
+      expires: Date.now() + INVITATION_LIFETIME_MS,
     };
     const ticket = { data, pub: who.pub, signature: await C.sign(who, data) };
     await api("/api/rooms/" + activeRoom, { action: "invite", ticket });
@@ -774,6 +836,51 @@ function App() {
     await poll();
     setModal(null);
     setMenuOpen(true);
+  }
+  async function leaveChat() {
+    const room = activeRoom,
+      local = state.rooms[room],
+      { identity, account } = local.credential;
+    const data = {
+      v: 1,
+      type: "leave",
+      room,
+      epoch: local.epoch,
+      from: account,
+    };
+    const reply = await api("/api/rooms/" + room, {
+      action: "leave",
+      departure: { data, signature: await C.sign(identity, data) },
+    });
+    if (reply.left)
+      await verifyDeparture(reply.departure, {
+        room,
+        account,
+        members: local.members,
+      });
+    else if (reply.revoked)
+      await verifyRotation(reply.rotation, {
+        room,
+        account,
+        revoked: true,
+        members: local.members,
+      });
+    else if (!reply.destroyed)
+      throw Error(
+        "Unable to confirm departure. Refresh the chat and try again.",
+      );
+    delete state.rooms[room];
+    setDrafts((previous) => {
+      const next = { ...previous };
+      delete next[room];
+      return next;
+    });
+    if (activeRoom === room) activeRoom = "";
+    setModal(null);
+    setMenuOpen(false);
+    setMobileThread(false);
+    setSearch("");
+    await save();
   }
   async function saveProfile() {
     const room = activeRoom;
@@ -1167,179 +1274,210 @@ function App() {
               >
             </div>
           </div>`,
-      )}</section><button class="details-lock" onClick=${() => location.reload()}><${Icon} name="lock"/>Lock messenger</button></${Dialog}>`
+      )}</section><button class="leave-chat" disabled=${working || r.claiming} onClick=${() => openModal("leave")}><${Icon} name="back"/>Leave chat</button><button class="details-lock" onClick=${() => location.reload()}><${Icon} name="lock"/>Lock messenger</button></${Dialog}>`
     }
     ${
       modal &&
-      html`<${Dialog} error=${error} key=${modal} title=${{ create: "New chat", join: "Join a chat", rename: "Rename chat", invite: "Invite to chat", rotate: "Rotate key", profile: "About me" }[modal]} onClose=${() => setModal(null)}>
+      html`<${Dialog} error=${error} key=${modal} title=${{ create: "New chat", join: "Join a chat", rename: "Rename chat", invite: "Invite to chat", rotate: "Rotate key", profile: "About me", leave: "Leave chat" }[modal]} onClose=${() => setModal(null)}>
       ${
-        modal === "rotate"
+        modal === "leave"
           ? html`<form
-              class="modal-form rotation-form"
+              class="modal-form leave-form"
               onSubmit=${(e) => {
                 e.preventDefault();
-                if (!working) run(rotate)();
+                if (!working) run(leaveChat)();
               }}
             >
               <p>
-                Choose who keeps access to this chat. Unchecked members will be
-                removed.
+                Leave <strong>${title}</strong> and remove this conversation,
+                private room keys, profile and drafts from this device?
               </p>
-              ${rotationStale && html`<div role="alert" class="error">Room membership or keys changed. Review the current members before rotating.<button type="button" class="refresh-members" onClick=${() => openModal("rotate")}>Refresh members</button></div>`}
-              <div class="rotation-members">
-                ${Object.keys(r.members).map(
-                  (a) =>
-                    html`<label class="rotation-member" data-member=${a}
-                      ><${Avatar} seed=${a} small=${true} /><span
-                        ><strong
-                          >${profileFor(r, a).nickname}${a === account ? " · You" : ""}</strong
-                        ><small
-                          >${a === account ? "Always included" : "Keep access"}</small
-                        ><code>${a}</code></span
-                      ><input
-                        type="checkbox"
-                        aria-label=${"Keep " + profileFor(r, a).nickname}
-                        checked=${a === account || retained[a] === true}
-                        disabled=${a === account || working}
-                        onChange=${(e) => setRetained((previous) => ({ ...previous, [a]: e.target.checked }))}
-                    /></label>`,
-                )}
-              </div>
-              <div class="rotation-warning">
-                <${Icon} name="shield" />
-                <p>
-                  The old conversation will become unavailable to everyone. This
-                  cannot erase copies other people have already saved.
-                </p>
-              </div>
-              <p class="selection-count">
-                ${Object.keys(r.members).filter((a) => a === account || retained[a]).length + " of " + Object.keys(r.members).length + " members will keep access."}
+              <p class="field-note">
+                ${r.members?.[account] ? "Your access will be revoked. Remaining members must rotate the key before chatting again; old history becomes unavailable under this chat’s rotation policy. If you are the last member, the chat closes." : "Your pending admission will be withdrawn."}
               </p>
-              <button class="primary" disabled=${working || rotationStale}>
-                ${working ? "Rotating…" : "Rotate and clear history"}
-              </button>
+              <div class="modal-actions">
+                <button
+                  type="button"
+                  disabled=${working}
+                  onClick=${() => setModal(null)}
+                >
+                  Cancel</button
+                ><button class="danger" disabled=${working}>
+                  ${working ? "Leaving…" : "Leave chat"}
+                </button>
+              </div>
             </form>`
-          : modal === "profile"
+          : modal === "rotate"
             ? html`<form
-                class="modal-form profile-form"
+                class="modal-form rotation-form"
                 onSubmit=${(e) => {
                   e.preventDefault();
-                  if (!working) run(saveProfile)();
+                  if (!working) run(rotate)();
                 }}
               >
-                <div class="profile-avatar">
-                  <${Avatar} seed=${account} /><span
-                    >Your profile in this chat</span
-                  >
-                </div>
-                <label for="profile-nickname">Nickname</label
-                ><input
-                  id="profile-nickname"
-                  autofocus
-                  maxlength="60"
-                  placeholder=${memberName(account)}
-                  value=${nickname}
-                  onInput=${(e) => setNickname(e.target.value)}
-                /><label for="profile-description">Description</label
-                ><textarea
-                  id="profile-description"
-                  maxlength="500"
-                  placeholder="A little about you (optional)"
-                  value=${description}
-                  onInput=${(e) => setDescription(e.target.value)}
-                />
-                <p class="field-note">
-                  Saved only in your encrypted vault. While this chat is open,
-                  your profile is shared through temporary encrypted signals.
-                  Other rooms have separate profiles.
+                <p>
+                  Choose who keeps access to this chat. Unchecked members will
+                  be removed.
                 </p>
-                <button class="primary" disabled=${working}>
-                  ${working ? "Saving…" : "Save profile"}
+                ${rotationStale && html`<div role="alert" class="error">Room membership or keys changed. Review the current members before rotating.<button type="button" class="refresh-members" onClick=${() => openModal("rotate")}>Refresh members</button></div>`}
+                <div class="rotation-members">
+                  ${Object.keys(r.members).map(
+                    (a) =>
+                      html`<label class="rotation-member" data-member=${a}
+                        ><${Avatar} seed=${a} small=${true} /><span
+                          ><strong
+                            >${profileFor(r, a).nickname}${a === account ? " · You" : ""}</strong
+                          ><small
+                            >${a === account ? "Always included" : "Keep access"}</small
+                          ><code>${a}</code></span
+                        ><input
+                          type="checkbox"
+                          aria-label=${"Keep " + profileFor(r, a).nickname}
+                          checked=${a === account || retained[a] === true}
+                          disabled=${a === account || working}
+                          onChange=${(e) => setRetained((previous) => ({ ...previous, [a]: e.target.checked }))}
+                      /></label>`,
+                  )}
+                </div>
+                <div class="rotation-warning">
+                  <${Icon} name="shield" />
+                  <p>
+                    The old conversation will become unavailable to everyone.
+                    This cannot erase copies other people have already saved.
+                  </p>
+                </div>
+                <p class="selection-count">
+                  ${Object.keys(r.members).filter((a) => a === account || retained[a]).length + " of " + Object.keys(r.members).length + " members will keep access."}
+                </p>
+                <button class="primary" disabled=${working || rotationStale}>
+                  ${working ? "Rotating…" : "Rotate and clear history"}
                 </button>
               </form>`
-            : modal === "create" || modal === "rename"
+            : modal === "profile"
               ? html`<form
-                  class="modal-form"
+                  class="modal-form profile-form"
                   onSubmit=${(e) => {
                     e.preventDefault();
-                    run(async () => {
-                      if (modal === "create") await create(name);
-                      else {
-                        r.title =
-                          name.trim().slice(0, 80) || roomTitle(activeRoom, {});
-                        await save();
-                        setModal(null);
-                      }
-                    })();
+                    if (!working) run(saveProfile)();
                   }}
                 >
-                  <label for="chat-name">Chat name</label
+                  <div class="profile-avatar">
+                    <${Avatar} seed=${account} /><span
+                      >Your profile in this chat</span
+                    >
+                  </div>
+                  <label for="profile-nickname">Nickname</label
                   ><input
-                    id="chat-name"
+                    id="profile-nickname"
                     autofocus
-                    maxlength="80"
-                    placeholder="e.g. Weekend plans"
-                    value=${name}
-                    onInput=${(e) => setName(e.target.value)}
+                    maxlength="60"
+                    placeholder=${memberName(account)}
+                    value=${nickname}
+                    onInput=${(e) => setNickname(e.target.value)}
+                  /><label for="profile-description">Description</label
+                  ><textarea
+                    id="profile-description"
+                    maxlength="500"
+                    placeholder="A little about you (optional)"
+                    value=${description}
+                    onInput=${(e) => setDescription(e.target.value)}
                   />
                   <p class="field-note">
-                    This name stays in your encrypted vault. Other people can
-                    choose their own name for the chat.
+                    Saved only in your encrypted vault. While this chat is open,
+                    your profile is shared through temporary encrypted signals.
+                    Other rooms have separate profiles.
                   </p>
                   <button class="primary" disabled=${working}>
-                    ${working ? "Please wait…" : modal === "create" ? "Create chat" : "Save name"}
+                    ${working ? "Saving…" : "Save profile"}
                   </button>
                 </form>`
-              : modal === "join"
+              : modal === "create" || modal === "rename"
                 ? html`<form
                     class="modal-form"
                     onSubmit=${(e) => {
                       e.preventDefault();
-                      run(() => join(joinLink))();
+                      run(async () => {
+                        if (modal === "create") await create(name);
+                        else {
+                          r.title =
+                            name.trim().slice(0, 80) ||
+                            roomTitle(activeRoom, {});
+                          await save();
+                          setModal(null);
+                        }
+                      })();
                     }}
                   >
-                    <label for="join-link">Invitation link</label
-                    ><textarea
-                      id="join-link"
+                    <label for="chat-name">Chat name</label
+                    ><input
+                      id="chat-name"
                       autofocus
-                      required
-                      placeholder="Paste your single-use invitation"
-                      value=${joinLink}
-                      onInput=${(e) => setJoinLink(e.target.value)}
+                      maxlength="80"
+                      placeholder="e.g. Weekend plans"
+                      value=${name}
+                      onInput=${(e) => setName(e.target.value)}
                     />
                     <p class="field-note">
-                      Your inviter will need to verify your fingerprint and
-                      share the key.
+                      This name stays in your encrypted vault. Other people can
+                      choose their own name for the chat.
                     </p>
-                    <button
-                      class="primary"
-                      disabled=${working || !joinLink.trim()}
-                    >
-                      ${working ? "Joining…" : "Join chat"}
+                    <button class="primary" disabled=${working}>
+                      ${working ? "Please wait…" : modal === "create" ? "Create chat" : "Save name"}
                     </button>
                   </form>`
-                : html`<div class="modal-form">
-                    <p>
-                      One person. One use. This invitation expires in 15
-                      minutes.
-                    </p>
-                    <label for="invite-link">Invitation link</label
-                    ><textarea id="invite-link" readonly value=${link} /><button
-                      class="primary"
-                      onClick=${run(async () => {
-                        await navigator.clipboard.writeText(link);
-                        setCopied(true);
-                      })}
+                : modal === "join"
+                  ? html`<form
+                      class="modal-form"
+                      onSubmit=${(e) => {
+                        e.preventDefault();
+                        run(() => join(joinLink))();
+                      }}
                     >
-                      <${Icon}
-                        name=${copied ? "check" : "link"}
-                      />${copied ? "Copied" : "Copy invitation"}
-                    </button>
-                    <p class="field-note">
-                      Verify the new member's fingerprint through an independent
-                      channel before sharing the key.
-                    </p>
-                  </div>`
+                      <label for="join-link">Invitation link</label
+                      ><textarea
+                        id="join-link"
+                        autofocus
+                        required
+                        placeholder="Paste your single-use invitation"
+                        value=${joinLink}
+                        onInput=${(e) => setJoinLink(e.target.value)}
+                      />
+                      <p class="field-note">
+                        Your inviter will need to verify your fingerprint and
+                        share the key.
+                      </p>
+                      <button
+                        class="primary"
+                        disabled=${working || !joinLink.trim()}
+                      >
+                        ${working ? "Joining…" : "Join chat"}
+                      </button>
+                    </form>`
+                  : html`<div class="modal-form">
+                      <p>
+                        One person. One use. This invitation expires in 7 days.
+                      </p>
+                      <label for="invite-link">Invitation link</label
+                      ><textarea
+                        id="invite-link"
+                        readonly
+                        value=${link}
+                      /><button
+                        class="primary"
+                        onClick=${run(async () => {
+                          await navigator.clipboard.writeText(link);
+                          setCopied(true);
+                        })}
+                      >
+                        <${Icon}
+                          name=${copied ? "check" : "link"}
+                        />${copied ? "Copied" : "Copy invitation"}
+                      </button>
+                      <p class="field-note">
+                        Verify the new member's fingerprint through an
+                        independent channel before sharing the key.
+                      </p>
+                    </div>`
       }
     </${Dialog}>`
     }

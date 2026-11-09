@@ -123,6 +123,15 @@ try {
     .getByRole("textbox", { name: "Invitation link" })
     .inputValue();
   await close(a);
+  const invitationData = JSON.parse(
+    new TextDecoder().decode(
+      C.unb64(decodeURIComponent(link.split("#invite=")[1])),
+    ),
+  ).data;
+  assert.ok(
+    invitationData.expires - Date.now() > 6 * 24 * 60 * 60 * 1000,
+    "new UI invitations last seven days",
+  );
   await b.goto(link);
   await b.reload(); // Invitation must survive a refresh while the vault is locked.
   assert.equal(new URL(b.url()).hash, "");
@@ -556,6 +565,110 @@ try {
     .waitFor();
   assert.equal(await expiredPage.locator(".chat-row").count(), 0);
   await expiredContext.close();
+  // A voluntary departure must remove membership, notify other local sessions,
+  // and let a remaining member choose a fresh key before new messages flow.
+  await a.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      const data = init?.body ? JSON.parse(init.body) : null;
+      if (data?.action === "rotate") {
+        window.__renewalRejected = true;
+        window.fetch = original;
+        return new Response('{"error":"Synthetic membership rejection"}', {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return original(input, init);
+    };
+  });
+  const secondRoomId = await a
+    .locator(".chat-row.selected")
+    .getAttribute("data-room");
+  const passive = await bob.newPage();
+  passive.on("pageerror", (e) => errors.push(e.message));
+  await passive.goto(origin);
+  await unlock(passive);
+  await expect(
+    passive.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled({ timeout: 15000 });
+  await details(b);
+  await b.getByRole("button", { name: "Leave chat", exact: true }).click();
+  await b
+    .getByRole("dialog", { name: "Leave chat", exact: true })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(
+    b.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
+  await details(b);
+  await b.getByRole("button", { name: "Leave chat", exact: true }).click();
+  await b.screenshot({
+    path: "/tmp/farchat-leave.png",
+    fullPage: true,
+    animations: "disabled",
+  });
+  await b
+    .getByRole("dialog", { name: "Leave chat", exact: true })
+    .getByRole("button", { name: "Leave chat", exact: true })
+    .click();
+  await b.getByRole("dialog").waitFor({ state: "hidden" });
+  await expect(b.locator(`.chat-row[data-room="${secondRoomId}"]`)).toHaveCount(
+    0,
+  );
+  await passive
+    .getByRole("alert")
+    .filter({ hasText: "You left this chat" })
+    .waitFor({ timeout: 15000 });
+  assert.equal(
+    await passive
+      .getByRole("textbox", { name: "Message", exact: true })
+      .count(),
+    0,
+  );
+  await passive.close();
+  await a
+    .locator(".bubble p")
+    .getByText(long, { exact: true })
+    .waitFor({ state: "detached", timeout: 15000 });
+  await expect
+    .poll(() => a.evaluate(() => window.__renewalRejected === true))
+    .toBe(true);
+  await expect(a.locator(`.chat-row[data-room="${secondRoomId}"]`)).toHaveCount(
+    1,
+  );
+  await expect(
+    a.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled({ timeout: 15000 });
+  await details(a);
+  await a.getByText("Epoch 2", { exact: true }).waitFor({ timeout: 15000 });
+  await close(a);
+  await a
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("A fresh key after departure");
+  await a.getByRole("button", { name: "Send", exact: true }).click();
+  await a
+    .locator(".bubble p")
+    .getByText("A fresh key after departure", { exact: true })
+    .waitFor();
+  await details(a);
+  await a.getByRole("button", { name: "Leave chat", exact: true }).click();
+  await a
+    .getByRole("dialog", { name: "Leave chat", exact: true })
+    .getByRole("button", { name: "Leave chat", exact: true })
+    .click();
+  await a.getByRole("dialog").waitFor({ state: "hidden" });
+  await expect(a.locator(`.chat-row[data-room="${secondRoomId}"]`)).toHaveCount(
+    0,
+  );
+  await expect(
+    a.getByRole("button", { name: "Open Weekend plans", exact: true }),
+  ).toHaveCount(1);
+  if (app)
+    assert.equal(
+      (await app.db.models.room.findByPk(secondRoomId)).destroyed,
+      true,
+    );
   assert.equal(
     outgoing.some(
       (body) =>
@@ -569,7 +682,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery and isolated room identities",
+    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure and isolated room identities",
   );
 } finally {
   await browser.close();
