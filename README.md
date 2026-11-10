@@ -25,6 +25,12 @@ If you forget the local vault password, choose **Forgot password? Reset this dev
 
 Windows in the same browser share the encrypted IndexedDB vault. A small BroadcastChannel notification prompts other unlocked windows to reload its encrypted contents; focus/visibility checks also recover missed notifications. No key, room ID or plaintext profile is placed in the notification. Local changes are merged against the last observed snapshot, and an atomic nonce comparison prevents concurrent writes from silently replacing each other. Independent new chats and local name/profile edits are retained, newer key epochs win over stale state, and removed chats cannot be resurrected by an old window. Unchanged polling snapshots are not rewritten. Separate browsers/devices still use their own account-file snapshots.
 
+## Protogen stickers and app icons
+
+The sticker button beside the composer opens six original FarChat protogen stickers: happy, laughing, loving, sad, surprised and angry. Selecting one sends a separate signed/encrypted `sticker` message and keeps any text draft. Replies also work with stickers. The immutable `farchat-protogen-v1` pack uses transparent WebP assets bundled with the app (about 170 KiB for all six); unsupported IDs never load external URLs. The entire pack is fetched together and displayed through local Blob URLs, so the server cannot infer the selected emotion from an individual asset request. Only the pack and sticker ID are inside the encrypted message.
+
+The service worker precaches the complete pack and app icons for offline use. The approved first FC. design is used for the primary 512px PWA icon, 192px icon, maskable icon, Apple touch icon and PNG/ICO favicons. No external image host, fonts or sticker library is needed.
+
 ## Replies
 
 A small reply button beside each incoming message selects it for a response. The composer shows the quoted text (or a voice/attachment label), with a cancel button. Send a text, voice message or file to include the reply. Reply drafts are isolated between rooms, cleared after a successful send, and discarded when their room keys change or the room is removed. The quoted message ID, room-local sender fingerprint and a short excerpt are inside the encrypted payload; the server sees no quote metadata. Received replies show a quote above the message, and tapping it scrolls to the original when it is loaded.

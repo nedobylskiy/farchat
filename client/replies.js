@@ -1,3 +1,4 @@
+import { findSticker } from "./stickers.js";
 import { h } from "preact";
 import htm from "htm";
 const html = htm.bind(h);
@@ -5,12 +6,15 @@ export function messageQuote(message) {
   const text =
     message.type === "text" && typeof message.text === "string"
       ? message.text
-      : message.type === "voice"
-        ? "Voice message"
-        : message.type === "file"
-          ? "Attachment · " +
-            (typeof message.name === "string" ? message.name : "File")
-          : "Encrypted message";
+      : message.type === "sticker"
+        ? "Sticker · " +
+          (findSticker(message.pack, message.sticker)?.label || "Unknown")
+        : message.type === "voice"
+          ? "Voice message"
+          : message.type === "file"
+            ? "Attachment · " +
+              (typeof message.name === "string" ? message.name : "File")
+            : "Encrypted message";
   return text.slice(0, 280);
 }
 export function ReplyQuote({ reply, messages, author, onJump }) {

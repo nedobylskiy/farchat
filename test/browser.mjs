@@ -132,6 +132,24 @@ try {
     );
   }
   await a.goto(origin);
+  await expect(a.locator('link[rel="icon"]')).toHaveAttribute(
+    "href",
+    "/favicon-32.png",
+  );
+  const manifest = await (
+    await a.request.get(origin + "/manifest.webmanifest")
+  ).json();
+  assert.ok(
+    manifest.icons.some(
+      (icon) => icon.sizes === "512x512" && icon.src === "/icon.png",
+    ),
+  );
+  assert.ok(manifest.icons.some((icon) => icon.purpose === "maskable"));
+  for (const icon of manifest.icons) {
+    const response = await a.request.get(origin + icon.src);
+    assert.equal(response.status(), 200);
+    assert.match(response.headers()["content-type"], /image\/png/);
+  }
   await unlock(a);
   if (app) assert.equal(await app.db.models.account.count(), 0);
   await create(a, "Weekend plans");
@@ -485,9 +503,71 @@ try {
   const download = b.waitForEvent("download");
   await b.getByRole("button", { name: "Download secret.txt" }).click();
   assert.equal((await download).suggestedFilename(), "secret.txt");
+  await a
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("Keep my sticker draft");
+  await a.getByRole("button", { name: "Choose sticker", exact: true }).click();
+  const picker = a.getByRole("region", { name: "Stickers", exact: true });
+  await expect(picker.locator(".sticker-grid > button")).toHaveCount(6);
+  await expect
+    .poll(() =>
+      picker
+        .locator("img")
+        .evaluateAll(
+          (images) =>
+            images.length === 6 &&
+            images.every(
+              (image) =>
+                image.complete &&
+                image.naturalWidth > 0 &&
+                image.src.startsWith("blob:"),
+            ),
+        ),
+    )
+    .toBe(true);
+  await picker
+    .getByRole("button", { name: "Send happy protogen sticker", exact: true })
+    .click();
+  await expect(picker).toHaveCount(0);
+  await expect(
+    a.getByRole("textbox", { name: "Message", exact: true }),
+  ).toHaveValue("Keep my sticker draft");
+  await a.getByRole("textbox", { name: "Message", exact: true }).fill("");
+  await expect(
+    b.getByAltText("Happy protogen sticker", { exact: true }),
+  ).toBeVisible({ timeout: 15000 });
+  assert.equal(
+    outgoing.some(
+      (body) =>
+        body.includes("farchat-protogen-v1") || body.includes('"sticker":'),
+    ),
+    false,
+    "sticker selection must stay inside ciphertext",
+  );
+  await b
+    .locator(".message-row.incoming")
+    .filter({ has: b.getByAltText("Happy protogen sticker", { exact: true }) })
+    .getByRole("button", { name: "Reply to message", exact: true })
+    .click();
+  await expect(b.getByLabel("Reply preview", { exact: true })).toContainText(
+    "Happy protogen",
+  );
+  await b.getByRole("button", { name: "Cancel reply", exact: true }).click();
   await fit(a);
   await a.screenshot({ path: "/tmp/farchat-desktop.png", fullPage: true });
   await b.setViewportSize({ width: 390, height: 844 });
+  await b.getByRole("button", { name: "Choose sticker", exact: true }).click();
+  await expect(
+    b
+      .getByRole("region", { name: "Stickers", exact: true })
+      .locator(".sticker-grid > button"),
+  ).toHaveCount(6);
+  await fit(b);
+  await b.screenshot({
+    path: "/tmp/farchat-sticker-panel.png",
+    fullPage: true,
+  });
+  await b.getByRole("button", { name: "Close stickers", exact: true }).click();
   await fit(b);
   await b.screenshot({ path: "/tmp/farchat-mobile.png", fullPage: true });
   await b.getByRole("button", { name: "Back to chats" }).click();
@@ -1258,7 +1338,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, voice preview/delete/retry and encrypted playback, encrypted replies, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure, isolated room identities, device reset and encrypted account export/import",
+    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, voice preview/delete/retry and encrypted playback, encrypted replies, bundled protogen stickers and PWA icons, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure, isolated room identities, device reset and encrypted account export/import",
   );
 } finally {
   await browser.close();

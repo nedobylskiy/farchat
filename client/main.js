@@ -1,3 +1,9 @@
+import {
+  STICKERS,
+  STICKER_PACK,
+  StickerImage,
+  findSticker,
+} from "./stickers.js";
 import { stickerEmojiCount } from "./emoji.js";
 import {
   deviceUnlockAvailable,
@@ -620,6 +626,7 @@ function App() {
     [drafts, setDrafts] = useState({}),
     [voice, setVoice] = useState(null),
     [voiceVersion, setVoiceVersion] = useState(0),
+    [stickersOpen, setStickersOpen] = useState(false),
     [replyDrafts, setReplyDrafts] = useState({}),
     [link, setLink] = useState(""),
     [working, setWorking] = useState(false),
@@ -760,6 +767,7 @@ function App() {
   const r = state.rooms[activeRoom];
   const { identity: who, account } = r?.credential || {};
   useLayoutEffect(() => {
+    setStickersOpen(false);
     setVoice(null);
     setReplyDrafts((previous) =>
       Object.fromEntries(
@@ -1589,7 +1597,7 @@ function App() {
                   <${Avatar} seed=${id} /><span class="chat-row-copy"
                     ><strong>${roomTitle(id, room)}</strong
                     ><span
-                      >${last ? (last.type === "file" ? "Attachment · " + last.name : last.type === "voice" ? "Voice message" : last.type === "text" ? last.text : "Encrypted signal") : room.key ? "A private conversation" : "Waiting for approval"}</span
+                      >${last ? (last.type === "file" ? "Attachment · " + last.name : last.type === "voice" ? "Voice message" : last.type === "sticker" ? "Sticker · " + (findSticker(last.pack, last.sticker)?.label || "Unknown") : last.type === "text" ? last.text : "Encrypted signal") : room.key ? "A private conversation" : "Waiting for approval"}</span
                     ></span
                   >${room.pending?.length ? html`<span class="request-count">${room.pending.length}</span>` : html`<${Icon} name="lock" />`}
                 </button>`;
@@ -1710,7 +1718,7 @@ function App() {
                               >
                                 ${m.from !== account ? html`<${Avatar} seed=${m.from} small=${true} />` : null}
                                 <article
-                                  class=${"bubble" + (m.type === "text" && stickerEmojiCount(m.text) ? " emoji-sticker" : "")}
+                                  class=${"bubble" + (m.type === "sticker" ? " image-sticker" : m.type === "text" && stickerEmojiCount(m.text) ? " emoji-sticker" : "")}
                                 >
                                   <${ReplyQuote}
                                     reply=${m.replyTo}
@@ -1721,30 +1729,36 @@ function App() {
                                   <span class="message-author"
                                     >${m.from === account ? "You" : profileFor(r, m.from).nickname}</span
                                   >${
-                                    m.type === "voice"
-                                      ? html`<${VoiceMessage}
-                                          data=${m.data}
-                                          mime=${m.mime}
+                                    m.type === "sticker"
+                                      ? html`<${StickerImage}
+                                          pack=${m.pack}
+                                          id=${m.sticker}
                                         />`
-                                      : m.type === "file"
-                                        ? html`<button
-                                            class="attachment-message"
-                                            aria-label=${"Download " + m.name}
-                                            onClick=${() => download(m)}
-                                          >
-                                            <span class="attachment-icon"
-                                              ><${Icon} name="download" /></span
-                                            ><span
-                                              ><strong>${m.name}</strong
-                                              ><small
-                                                >Encrypted attachment ·
-                                                Download</small
-                                              ></span
+                                      : m.type === "voice"
+                                        ? html`<${VoiceMessage}
+                                            data=${m.data}
+                                            mime=${m.mime}
+                                          />`
+                                        : m.type === "file"
+                                          ? html`<button
+                                              class="attachment-message"
+                                              aria-label=${"Download " + m.name}
+                                              onClick=${() => download(m)}
                                             >
-                                          </button>`
-                                        : html`<p>
-                                            ${m.type === "text" ? m.text : "Signal: " + m.type}
-                                          </p>`
+                                              <span class="attachment-icon"
+                                                ><${Icon}
+                                                  name="download" /></span
+                                              ><span
+                                                ><strong>${m.name}</strong
+                                                ><small
+                                                  >Encrypted attachment ·
+                                                  Download</small
+                                                ></span
+                                              >
+                                            </button>`
+                                          : html`<p>
+                                              ${m.type === "text" ? m.text : "Signal: " + m.type}
+                                            </p>`
                                   }<span class="message-meta"
                                     >${Number.isFinite(m.sentAt) ? html`<time datetime=${new Date(m.sentAt).toISOString()}>${new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>` : null}${m.from === account ? html`<span title="Stored on the server"><${Icon} name="check" /></span>` : null}</span
                                   >
@@ -1852,7 +1866,82 @@ function App() {
                       </button>
                     </div>`
                   }
+                  ${
+                    stickersOpen &&
+                    html`<section
+                      id="sticker-panel"
+                      class="sticker-picker"
+                      aria-label="Stickers"
+                      onKeyDown=${(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setStickersOpen(false);
+                        }
+                      }}
+                    >
+                      <div class="sticker-picker-header">
+                        <strong>FarChat protogens</strong
+                        ><button
+                          type="button"
+                          class="icon-button"
+                          aria-label="Close stickers"
+                          onClick=${() => setStickersOpen(false)}
+                        >
+                          <${Icon} name="close" />
+                        </button>
+                      </div>
+                      <div class="sticker-grid">
+                        ${STICKERS.map(
+                          (sticker) =>
+                            html`<button
+                              type="button"
+                              key=${sticker.id}
+                              aria-label=${"Send " + sticker.label.toLowerCase() + " sticker"}
+                              title=${sticker.label}
+                              disabled=${working || !r.key || Boolean(currentVoice)}
+                              onClick=${() => {
+                                const target = activeRoom,
+                                  epoch = r.epoch;
+                                run(async () => {
+                                  if (
+                                    state.rooms[target]?.epoch !== epoch ||
+                                    !state.rooms[target]?.key
+                                  )
+                                    throw Error(
+                                      "Chat keys changed. Open stickers again.",
+                                    );
+                                  followBottom.current = true;
+                                  await sendWithReply(
+                                    "sticker",
+                                    { pack: STICKER_PACK, sticker: sticker.id },
+                                    target,
+                                  );
+                                  setStickersOpen(false);
+                                })();
+                              }}
+                            >
+                              <${StickerImage}
+                                pack=${STICKER_PACK}
+                                id=${sticker.id}
+                              />
+                            </button>`,
+                        )}
+                      </div>
+                    </section>`
+                  }
                   <div class="composer-field">
+                    <button
+                      type="button"
+                      class="icon-button sticker-toggle"
+                      aria-label="Choose sticker"
+                      title="Stickers"
+                      aria-expanded=${stickersOpen}
+                      aria-controls="sticker-panel"
+                      disabled=${working || !r.key || Boolean(currentVoice)}
+                      onClick=${() => setStickersOpen((value) => !value)}
+                    >
+                      <${Icon} name="sticker" />
+                    </button>
                     ${
                       !currentVoice &&
                       html`<label
@@ -1889,7 +1978,10 @@ function App() {
                       room=${activeRoom}
                       epoch=${r.epoch}
                       disabled=${working || !r.key}
-                      onChange=${setVoice}
+                      onChange=${(value) => {
+                        setVoice(value);
+                        if (value) setStickersOpen(false);
+                      }}
                       onError=${setError}
                     />
                   </div>
