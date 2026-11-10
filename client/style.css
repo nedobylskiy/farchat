@@ -1695,3 +1695,25 @@ p {
   opacity: 1;
   cursor: default;
 }
+
+.auth-device {
+  width: 100%;
+  margin-top: 20px;
+  gap: 10px;
+  justify-content: center;
+}
+.device-unlock-panel {
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #a5bcae;
+}
+.device-unlock-panel strong {
+  color: var(--mint);
+}
+.device-unlock-panel .auth-upload {
+  margin-top: 8px;
+}

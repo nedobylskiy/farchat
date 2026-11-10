@@ -51,10 +51,14 @@ try {
     await delay(250);
   }
   if (!ready) throw Error("Local Worker did not become ready");
-  const browser = spawn(process.execPath, ["test/browser.mjs"], {
-    stdio: "inherit",
-    env: { ...process.env, BROWSER_BASE_URL: origin },
-  });
+  const browser = spawn(
+    process.execPath,
+    [process.argv[2] || "test/browser.mjs"],
+    {
+      stdio: "inherit",
+      env: { ...process.env, BROWSER_BASE_URL: origin },
+    },
+  );
   const code = await new Promise((resolve, reject) => {
     browser.once("error", reject);
     browser.once("exit", resolve);

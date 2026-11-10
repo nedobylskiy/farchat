@@ -1,3 +1,8 @@
+import {
+  deviceUnlockAvailable,
+  enableDeviceUnlock,
+  openDeviceUnlock,
+} from "./device-unlock.js";
 import { sealInviteNickname, openInviteNickname } from "./invite-nickname.js";
 import { mergeVault } from "./vault-merge.js";
 import { messageQuote, ReplyQuote } from "./replies.js";
@@ -607,6 +612,8 @@ function App() {
     [importedAccount, setImportedAccount] = useState(null),
     [replaceAccount, setReplaceAccount] = useState(false),
     [hasVault, setHasVault] = useState(null),
+    [deviceAvailable, setDeviceAvailable] = useState(false),
+    [deviceRecord, setDeviceRecord] = useState(null),
     [pendingInvite, setPendingInvite] = useState(incoming),
     [error, setError] = useState(""),
     [drafts, setDrafts] = useState({}),
@@ -665,11 +672,24 @@ function App() {
       window.removeEventListener("popstate", pop);
     };
   }, []);
+  async function refreshDeviceUnlock() {
+    const [stored, device] = await Promise.all([
+      storage.get(),
+      storage.getDeviceUnlock(),
+    ]);
+    setDeviceRecord(device?.salt === stored?.salt ? device || null : null);
+  }
+  useEffect(() => {
+    deviceUnlockAvailable().then(setDeviceAvailable);
+    refreshDeviceUnlock().catch(() => {});
+  }, []);
   useEffect(() => {
     const channel = new BroadcastChannel("farchat-device");
     channel.onmessage = (event) => {
       if (event.data?.from === deviceSession) return;
       if (event.data?.type === "reset") location.reload();
+      if (event.data?.type === "device-unlock-updated")
+        refreshDeviceUnlock().catch(() => {});
       if (event.data?.type === "vault-updated") {
         if (vaultKey)
           synchronizeVault().catch((error) => redraw(error.message));
@@ -823,8 +843,8 @@ function App() {
     if (history.state?.chat) history.back();
     else setMobileThread(false);
   }
-  async function unlock() {
-    if (password.length < 12)
+  async function unlock(deviceKey) {
+    if (!deviceKey && password.length < 12)
       throw Error("Use a password with at least 12 characters");
     const existing = await storage.get();
     vaultNonce = existing?.box.nonce ?? null;
@@ -832,6 +852,8 @@ function App() {
       throw Error(
         "Confirm replacing the account on this device before importing.",
       );
+    if (deviceKey && (!existing || importedAccount))
+      throw Error("Use your password to import or create an account.");
     const stored = importedAccount?.vault || existing;
     persistedSalt = existing?.salt ?? null;
     salt = stored ? C.unb64(stored.salt) : C.random(16);
@@ -842,7 +864,7 @@ function App() {
       candidateKey = await C.passwordKey(password, salt);
       state = restored.state;
       legacyIdentity = undefined;
-    } else candidateKey = await C.passwordKey(password, salt);
+    } else candidateKey = deviceKey || (await C.passwordKey(password, salt));
     if (stored && !importedAccount) {
       let v;
       try {
@@ -873,6 +895,7 @@ function App() {
       channel.postMessage({ type: "reset", from: deviceSession });
       channel.close();
     }
+    await refreshDeviceUnlock();
     setImportedAccount(null);
     setReplaceAccount(false);
     setPassword("");
@@ -901,6 +924,31 @@ function App() {
       return;
     }
     await poll();
+  }
+  async function unlockWithDevice() {
+    const stored = await storage.get(),
+      record = await storage.getDeviceUnlock();
+    const key = await openDeviceUnlock(record, stored?.salt);
+    await unlock(key);
+  }
+  async function configureDeviceUnlock() {
+    const stored = await storage.get();
+    if (!vaultKey || stored?.salt !== persistedSalt)
+      throw Error("Unlock this account with your password first.");
+    const record = await enableDeviceUnlock(vaultKey, stored.salt);
+    await storage.setDeviceUnlock(record, stored.salt);
+    setDeviceRecord(record);
+    notifyDeviceUnlock();
+  }
+  function notifyDeviceUnlock() {
+    const channel = new BroadcastChannel("farchat-device");
+    channel.postMessage({ type: "device-unlock-updated", from: deviceSession });
+    channel.close();
+  }
+  async function disableDeviceUnlock() {
+    await storage.setDeviceUnlock(null, persistedSalt);
+    setDeviceRecord(null);
+    notifyDeviceUnlock();
   }
   async function chooseAccountFile(event) {
     const file = event.target.files?.[0];
@@ -1343,6 +1391,23 @@ function App() {
         >
           Download encrypted account
         </button>
+        ${
+          deviceAvailable &&
+          html`<div class="device-unlock-panel">
+            <strong>Quick unlock on this device</strong>
+            <p>
+              Use Face ID, a fingerprint or your device PIN through a passkey.
+              Keep your password for recovery and account files.
+            </p>
+            <button
+              class="auth-upload"
+              disabled=${working || Boolean(deviceRecord)}
+              onClick=${run(configureDeviceUnlock)}
+            >
+              ${deviceRecord ? "Device unlock enabled" : "Enable Face ID / device unlock"}
+            </button>
+          </div>`
+        }
         <button
           class="auth-submit backup-continue"
           disabled=${working || !backupDownloaded}
@@ -1363,6 +1428,7 @@ function App() {
           ${importedAccount ? "Enter the password that protects your account file. The file is decrypted only on this device." : pendingInvite ? "You have a chat invitation. Create or unlock your local vault to continue automatically. This password protects keys on this device; it is not a chat password." : "Unlock your private messenger. Your keys stay on this device, protected by your password."}
         </p>
         ${error && html`<p role="alert" class="error">${error}</p>`}
+        ${deviceRecord && hasVault && !importedAccount && html`<button class="primary auth-device" disabled=${working} onClick=${run(unlockWithDevice)}><${Icon} name="shield" />Unlock with Face ID / device</button>`}
         <form
           onSubmit=${(e) => {
             e.preventDefault();
@@ -1555,6 +1621,17 @@ function App() {
           }}
         >
           <${Icon} name="download" /></button
+        ><button
+          class="icon-button"
+          aria-label="Device unlock"
+          title="Device unlock settings"
+          disabled=${working}
+          onClick=${() => {
+            setError("");
+            setModal("device");
+          }}
+        >
+          <${Icon} name="shield" /></button
         ><button
           class="icon-button"
           aria-label="Lock"
@@ -1860,240 +1937,278 @@ function App() {
     }
     ${
       modal &&
-      html`<${Dialog} error=${error} key=${modal} title=${{ create: "New chat", join: "Join a chat", rename: "Rename chat", invite: "Invite to chat", rotate: "Rotate key", profile: "About me", leave: "Leave chat" }[modal]} onClose=${() => setModal(null)}>
+      html`<${Dialog} error=${error} key=${modal} title=${{ create: "New chat", join: "Join a chat", rename: "Rename chat", invite: "Invite to chat", rotate: "Rotate key", profile: "About me", leave: "Leave chat", device: "Device unlock" }[modal]} onClose=${() => setModal(null)}>
       ${
-        modal === "leave"
-          ? html`<form
-              class="modal-form leave-form"
-              onSubmit=${(e) => {
-                e.preventDefault();
-                if (!working) run(leaveChat)();
-              }}
-            >
+        modal === "device"
+          ? html`<div class="modal-form">
               <p>
-                Leave <strong>${title}</strong> and remove this conversation,
-                private room keys, profile and drafts from this device?
+                Quickly open your encrypted local account with Face ID, a
+                fingerprint or the device PIN. The browser chooses the available
+                verification method.
               </p>
               <p class="field-note">
-                ${r.members?.[account] ? "Your access will be revoked. Remaining members must rotate the key before chatting again; old history becomes unavailable under this chat’s rotation policy. If you are the last member, the chat closes." : "Your pending admission will be withdrawn."}
+                Your password still protects account downloads. This device
+                setting is not included in backups and is removed when the
+                account is reset or replaced.
               </p>
-              <div class="modal-actions">
-                <button
-                  type="button"
-                  disabled=${working}
-                  onClick=${() => setModal(null)}
-                >
-                  Cancel</button
-                ><button class="danger" disabled=${working}>
-                  ${working ? "Leaving…" : "Leave chat"}
-                </button>
-              </div>
-            </form>`
-          : modal === "rotate"
+              ${
+                deviceRecord
+                  ? html`<p role="status">Device unlock is enabled.</p>
+                      <button
+                        class="danger"
+                        disabled=${working}
+                        onClick=${run(disableDeviceUnlock)}
+                      >
+                        Disable device unlock
+                      </button>`
+                  : deviceAvailable
+                    ? html`<button
+                        class="primary"
+                        disabled=${working}
+                        onClick=${run(configureDeviceUnlock)}
+                      >
+                        Enable Face ID / device unlock
+                      </button>`
+                    : html`<p>
+                        This browser or device does not support encrypted
+                        passkey unlock. Continue using your password.
+                      </p>`
+              }
+            </div>`
+          : modal === "leave"
             ? html`<form
-                class="modal-form rotation-form"
+                class="modal-form leave-form"
                 onSubmit=${(e) => {
                   e.preventDefault();
-                  if (!working) run(rotate)();
+                  if (!working) run(leaveChat)();
                 }}
               >
                 <p>
-                  Choose who keeps access to this chat. Unchecked members will
-                  be removed.
+                  Leave <strong>${title}</strong> and remove this conversation,
+                  private room keys, profile and drafts from this device?
                 </p>
-                ${rotationStale && html`<div role="alert" class="error">Room membership or keys changed. Review the current members before rotating.<button type="button" class="refresh-members" onClick=${() => openModal("rotate")}>Refresh members</button></div>`}
-                <div class="rotation-members">
-                  ${Object.keys(r.members).map(
-                    (a) =>
-                      html`<label class="rotation-member" data-member=${a}
-                        ><${Avatar} seed=${a} small=${true} /><span
-                          ><strong
-                            >${profileFor(r, a).nickname}${a === account ? " · You" : ""}</strong
-                          ><small
-                            >${a === account ? "Always included" : "Keep access"}</small
-                          ><code>${a}</code></span
-                        ><input
-                          type="checkbox"
-                          aria-label=${"Keep " + profileFor(r, a).nickname}
-                          checked=${a === account || retained[a] === true}
-                          disabled=${a === account || working}
-                          onChange=${(e) => setRetained((previous) => ({ ...previous, [a]: e.target.checked }))}
-                      /></label>`,
-                  )}
-                </div>
-                <div class="rotation-warning">
-                  <${Icon} name="shield" />
-                  <p>
-                    The old conversation will become unavailable to everyone.
-                    This cannot erase copies other people have already saved.
-                  </p>
-                </div>
-                <p class="selection-count">
-                  ${Object.keys(r.members).filter((a) => a === account || retained[a]).length + " of " + Object.keys(r.members).length + " members will keep access."}
+                <p class="field-note">
+                  ${r.members?.[account] ? "Your access will be revoked. Remaining members must rotate the key before chatting again; old history becomes unavailable under this chat’s rotation policy. If you are the last member, the chat closes." : "Your pending admission will be withdrawn."}
                 </p>
-                <button class="primary" disabled=${working || rotationStale}>
-                  ${working ? "Rotating…" : "Rotate and clear history"}
-                </button>
+                <div class="modal-actions">
+                  <button
+                    type="button"
+                    disabled=${working}
+                    onClick=${() => setModal(null)}
+                  >
+                    Cancel</button
+                  ><button class="danger" disabled=${working}>
+                    ${working ? "Leaving…" : "Leave chat"}
+                  </button>
+                </div>
               </form>`
-            : modal === "profile"
+            : modal === "rotate"
               ? html`<form
-                  class="modal-form profile-form"
+                  class="modal-form rotation-form"
                   onSubmit=${(e) => {
                     e.preventDefault();
-                    if (!working) run(saveProfile)();
+                    if (!working) run(rotate)();
                   }}
                 >
-                  <div class="profile-avatar">
-                    <${Avatar} seed=${account} /><span
-                      >Your profile in this chat</span
-                    >
-                  </div>
-                  <label for="profile-nickname">Nickname</label
-                  ><input
-                    id="profile-nickname"
-                    autofocus
-                    maxlength="60"
-                    placeholder=${memberName(account)}
-                    value=${nickname}
-                    onInput=${(e) => setNickname(e.target.value)}
-                  /><label for="profile-description">Description</label
-                  ><textarea
-                    id="profile-description"
-                    maxlength="500"
-                    placeholder="A little about you (optional)"
-                    value=${description}
-                    onInput=${(e) => setDescription(e.target.value)}
-                  />
-                  <p class="field-note">
-                    Saved only in your encrypted vault. While this chat is open,
-                    your profile is shared through temporary encrypted signals.
-                    Other rooms have separate profiles.
+                  <p>
+                    Choose who keeps access to this chat. Unchecked members will
+                    be removed.
                   </p>
-                  <button class="primary" disabled=${working}>
-                    ${working ? "Saving…" : "Save profile"}
+                  ${rotationStale && html`<div role="alert" class="error">Room membership or keys changed. Review the current members before rotating.<button type="button" class="refresh-members" onClick=${() => openModal("rotate")}>Refresh members</button></div>`}
+                  <div class="rotation-members">
+                    ${Object.keys(r.members).map(
+                      (a) =>
+                        html`<label class="rotation-member" data-member=${a}
+                          ><${Avatar} seed=${a} small=${true} /><span
+                            ><strong
+                              >${profileFor(r, a).nickname}${a === account ? " · You" : ""}</strong
+                            ><small
+                              >${a === account ? "Always included" : "Keep access"}</small
+                            ><code>${a}</code></span
+                          ><input
+                            type="checkbox"
+                            aria-label=${"Keep " + profileFor(r, a).nickname}
+                            checked=${a === account || retained[a] === true}
+                            disabled=${a === account || working}
+                            onChange=${(e) => setRetained((previous) => ({ ...previous, [a]: e.target.checked }))}
+                        /></label>`,
+                    )}
+                  </div>
+                  <div class="rotation-warning">
+                    <${Icon} name="shield" />
+                    <p>
+                      The old conversation will become unavailable to everyone.
+                      This cannot erase copies other people have already saved.
+                    </p>
+                  </div>
+                  <p class="selection-count">
+                    ${Object.keys(r.members).filter((a) => a === account || retained[a]).length + " of " + Object.keys(r.members).length + " members will keep access."}
+                  </p>
+                  <button class="primary" disabled=${working || rotationStale}>
+                    ${working ? "Rotating…" : "Rotate and clear history"}
                   </button>
                 </form>`
-              : modal === "create" || modal === "rename"
+              : modal === "profile"
                 ? html`<form
-                    class="modal-form"
+                    class="modal-form profile-form"
                     onSubmit=${(e) => {
                       e.preventDefault();
-                      run(async () => {
-                        if (modal === "create") await create(name);
-                        else {
-                          const newTitle =
-                            name.trim().slice(0, 80) ||
-                            roomTitle(activeRoom, {});
-                          await send(
-                            "room-title",
-                            { title: newTitle },
-                            false,
-                            activeRoom,
-                            false,
-                          );
-                          await poll();
-                          await save();
-                          setModal(null);
-                        }
-                      })();
+                      if (!working) run(saveProfile)();
                     }}
                   >
-                    <label for="chat-name">Chat name</label
+                    <div class="profile-avatar">
+                      <${Avatar} seed=${account} /><span
+                        >Your profile in this chat</span
+                      >
+                    </div>
+                    <label for="profile-nickname">Nickname</label
                     ><input
-                      id="chat-name"
+                      id="profile-nickname"
                       autofocus
-                      maxlength="80"
-                      placeholder="e.g. Weekend plans"
-                      value=${name}
-                      onInput=${(e) => setName(e.target.value)}
+                      maxlength="60"
+                      placeholder=${memberName(account)}
+                      value=${nickname}
+                      onInput=${(e) => setNickname(e.target.value)}
+                    /><label for="profile-description">Description</label
+                    ><textarea
+                      id="profile-description"
+                      maxlength="500"
+                      placeholder="A little about you (optional)"
+                      value=${description}
+                      onInput=${(e) => setDescription(e.target.value)}
                     />
                     <p class="field-note">
-                      This name is shared with all participants using encrypted
-                      chat metadata.
+                      Saved only in your encrypted vault. While this chat is
+                      open, your profile is shared through temporary encrypted
+                      signals. Other rooms have separate profiles.
                     </p>
                     <button class="primary" disabled=${working}>
-                      ${working ? "Please wait…" : modal === "create" ? "Create chat" : "Save name"}
+                      ${working ? "Saving…" : "Save profile"}
                     </button>
                   </form>`
-                : modal === "join"
+                : modal === "create" || modal === "rename"
                   ? html`<form
                       class="modal-form"
                       onSubmit=${(e) => {
                         e.preventDefault();
-                        run(() => join(joinLink))();
+                        run(async () => {
+                          if (modal === "create") await create(name);
+                          else {
+                            const newTitle =
+                              name.trim().slice(0, 80) ||
+                              roomTitle(activeRoom, {});
+                            await send(
+                              "room-title",
+                              { title: newTitle },
+                              false,
+                              activeRoom,
+                              false,
+                            );
+                            await poll();
+                            await save();
+                            setModal(null);
+                          }
+                        })();
                       }}
                     >
-                      <label for="join-link">Invitation link</label
-                      ><textarea
-                        id="join-link"
+                      <label for="chat-name">Chat name</label
+                      ><input
+                        id="chat-name"
                         autofocus
-                        required
-                        placeholder="Paste your single-use invitation"
-                        value=${joinLink}
-                        onInput=${(e) => setJoinLink(e.target.value)}
+                        maxlength="80"
+                        placeholder="e.g. Weekend plans"
+                        value=${name}
+                        onInput=${(e) => setName(e.target.value)}
                       />
                       <p class="field-note">
-                        Your inviter will need to verify your fingerprint and
-                        share the key.
+                        This name is shared with all participants using
+                        encrypted chat metadata.
                       </p>
-                      <button
-                        class="primary"
-                        disabled=${working || !joinLink.trim()}
-                      >
-                        ${working ? "Joining…" : "Join chat"}
+                      <button class="primary" disabled=${working}>
+                        ${working ? "Please wait…" : modal === "create" ? "Create chat" : "Save name"}
                       </button>
                     </form>`
-                  : html`<div class="modal-form">
-                      <p>
-                        One person. One use. This invitation expires in 7 days.
-                      </p>
-                      <label for="invite-nickname"
-                        >Nickname for the invited participant (optional)</label
-                      >
-                      <input
-                        id="invite-nickname"
-                        maxlength="60"
-                        value=${inviteNickname}
-                        placeholder="e.g. Smiley Elephant"
-                        onInput=${(e) => {
-                          setInviteNickname(e.target.value);
-                          setLink("");
-                          setCopied(false);
+                  : modal === "join"
+                    ? html`<form
+                        class="modal-form"
+                        onSubmit=${(e) => {
+                          e.preventDefault();
+                          run(() => join(joinLink))();
                         }}
-                      />
-                      <button
-                        class="primary"
-                        disabled=${working}
-                        onClick=${run(() => invite(inviteNickname))}
                       >
-                        Generate invitation
-                      </button>
-                      <p class="field-note">
-                        The nickname is encrypted in the invitation and can be
-                        changed later in About me.
-                      </p>
-                      <label for="invite-link">Invitation link</label
-                      ><textarea
-                        id="invite-link"
-                        readonly
-                        value=${link}
-                      /><button
-                        class="primary"
-                        disabled=${working || !link}
-                        onClick=${run(async () => {
-                          await navigator.clipboard.writeText(link);
-                          setCopied(true);
-                        })}
-                      >
-                        <${Icon}
-                          name=${copied ? "check" : "link"}
-                        />${copied ? "Copied" : "Copy invitation"}
-                      </button>
-                      <p class="field-note">
-                        Verify the new member's fingerprint through an
-                        independent channel before sharing the key.
-                      </p>
-                    </div>`
+                        <label for="join-link">Invitation link</label
+                        ><textarea
+                          id="join-link"
+                          autofocus
+                          required
+                          placeholder="Paste your single-use invitation"
+                          value=${joinLink}
+                          onInput=${(e) => setJoinLink(e.target.value)}
+                        />
+                        <p class="field-note">
+                          Your inviter will need to verify your fingerprint and
+                          share the key.
+                        </p>
+                        <button
+                          class="primary"
+                          disabled=${working || !joinLink.trim()}
+                        >
+                          ${working ? "Joining…" : "Join chat"}
+                        </button>
+                      </form>`
+                    : html`<div class="modal-form">
+                        <p>
+                          One person. One use. This invitation expires in 7
+                          days.
+                        </p>
+                        <label for="invite-nickname"
+                          >Nickname for the invited participant
+                          (optional)</label
+                        >
+                        <input
+                          id="invite-nickname"
+                          maxlength="60"
+                          value=${inviteNickname}
+                          placeholder="e.g. Smiley Elephant"
+                          onInput=${(e) => {
+                            setInviteNickname(e.target.value);
+                            setLink("");
+                            setCopied(false);
+                          }}
+                        />
+                        <button
+                          class="primary"
+                          disabled=${working}
+                          onClick=${run(() => invite(inviteNickname))}
+                        >
+                          Generate invitation
+                        </button>
+                        <p class="field-note">
+                          The nickname is encrypted in the invitation and can be
+                          changed later in About me.
+                        </p>
+                        <label for="invite-link">Invitation link</label
+                        ><textarea
+                          id="invite-link"
+                          readonly
+                          value=${link}
+                        /><button
+                          class="primary"
+                          disabled=${working || !link}
+                          onClick=${run(async () => {
+                            await navigator.clipboard.writeText(link);
+                            setCopied(true);
+                          })}
+                        >
+                          <${Icon}
+                            name=${copied ? "check" : "link"}
+                          />${copied ? "Copied" : "Copy invitation"}
+                        </button>
+                        <p class="field-note">
+                          Verify the new member's fingerprint through an
+                          independent channel before sharing the key.
+                        </p>
+                      </div>`
       }
     </${Dialog}>`
     }

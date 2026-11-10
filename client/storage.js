@@ -28,6 +28,7 @@ export async function put(value, expectedSalt, expectedNonce = null) {
         t.abort();
         return;
       }
+      if (read.result?.salt !== value.salt) store.delete("device-unlock");
       store.put(value, "identity");
     };
     t.oncomplete = () => resolve();
@@ -51,5 +52,39 @@ export async function reset() {
     t.onerror = () => reject(t.error);
     t.onabort = () =>
       reject(t.error || Error("Unable to reset the local vault."));
+  });
+}
+
+export async function getDeviceUnlock() {
+  const d = await db;
+  return new Promise((resolve, reject) => {
+    const request = d
+      .transaction("vault")
+      .objectStore("vault")
+      .get("device-unlock");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+export async function setDeviceUnlock(value, expectedSalt) {
+  const d = await db;
+  return new Promise((resolve, reject) => {
+    const transaction = d.transaction("vault", "readwrite"),
+      store = transaction.objectStore("vault");
+    const request = store.get("identity");
+    request.onsuccess = () => {
+      if (!request.result || request.result.salt !== expectedSalt) {
+        transaction.abort();
+        return;
+      }
+      if (value) store.put(value, "device-unlock");
+      else store.delete("device-unlock");
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () =>
+      reject(
+        Error("The account changed in another window. Reload to continue."),
+      );
   });
 }
