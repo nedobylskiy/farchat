@@ -19,6 +19,7 @@ import { Avatar, Icon, roomTitle, memberName } from "./ui.js";
 const html = htm.bind(h);
 let legacyIdentity,
   vaultKey,
+  persistedSalt = null,
   salt,
   state = { rooms: {} },
   activeRoom = "",
@@ -27,6 +28,7 @@ let redraw = () => {};
 let incoming = readInvitation();
 let joining = null;
 async function save() {
+  const expectedSalt = persistedSalt;
   const durable = {
     rooms: Object.fromEntries(
       Object.entries(state.rooms).map(([id, r]) => [
@@ -46,14 +48,18 @@ async function save() {
       ]),
     ),
   };
-  await storage.put({
-    salt: C.b64(salt),
-    box: await C.encrypt(
-      vaultKey,
-      { ...(legacyIdentity ? { who: legacyIdentity } : {}), state: durable },
-      { vault: 1 },
-    ),
-  });
+  await storage.put(
+    {
+      salt: C.b64(salt),
+      box: await C.encrypt(
+        vaultKey,
+        { ...(legacyIdentity ? { who: legacyIdentity } : {}), state: durable },
+        { vault: 1 },
+      ),
+    },
+    expectedSalt,
+  );
+  persistedSalt = C.b64(salt);
 }
 async function api(path, body, credential) {
   const room = path.match(/^\/api\/rooms\/([\w-]+)/)?.[1];
@@ -491,6 +497,13 @@ function App() {
     };
   }, []);
   useEffect(() => {
+    const channel = new BroadcastChannel("farchat-device");
+    channel.onmessage = (event) => {
+      if (event.data === "reset") location.reload();
+    };
+    return () => channel.close();
+  }, []);
+  useEffect(() => {
     storage
       .get()
       .then((value) => setHasVault(Boolean(value)))
@@ -607,6 +620,7 @@ function App() {
     if (password.length < 12)
       throw Error("Use a password with at least 12 characters");
     const stored = await storage.get();
+    persistedSalt = stored?.salt ?? null;
     salt = stored ? C.unb64(stored.salt) : C.random(16);
     const candidateKey = await C.passwordKey(password, salt);
     if (stored) {
@@ -642,6 +656,13 @@ function App() {
       return;
     }
     await poll();
+  }
+  async function resetDevice() {
+    await storage.reset();
+    const channel = new BroadcastChannel("farchat-device");
+    channel.postMessage("reset");
+    channel.close();
+    location.reload();
   }
   async function create(title) {
     const credential = await newCredential();
@@ -1006,12 +1027,38 @@ function App() {
             />
           </button>
         </form>
+        ${
+          hasVault &&
+          html`<button
+            class="auth-reset"
+            disabled=${working}
+            onClick=${() => {
+              setError("");
+              setModal("reset");
+            }}
+          >
+            Forgot password? Reset this device
+          </button>`
+        }
         <small
           ><${Icon} name="shield" /> End-to-end encrypted. No server-side
           password recovery.</small
         >
       </section>
       <p class="auth-note">Your device and application code must be trusted.</p>
+      ${
+        modal === "reset" &&
+        html`<${Dialog} title="Reset account on this device" error=${error} onClose=${() => {
+          if (!working) setModal(null);
+        }}>
+        <p>This permanently deletes all local account identities, private keys, chat access and saved profiles for this site in this browser. Your old conversations cannot be recovered with a new password.</p>
+        <p>This does not leave chats or delete encrypted history on the server. To rejoin, ask a participant for a new invitation. An invitation currently open in this tab will be kept.</p>
+        <div class="modal-actions">
+          <button disabled=${working} onClick=${() => setModal(null)}>Cancel</button>
+          <button class="danger" disabled=${working} onClick=${run(resetDevice)}>${working ? "Resetting…" : "Delete local account"}</button>
+        </div>
+      </${Dialog}>`
+      }
     </div>`;
   const title = r ? roomTitle(activeRoom, r) : "";
   const rotationStale =

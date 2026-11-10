@@ -1564,3 +1564,12 @@ p {
   padding: 10px 12px;
   font-size: 12px;
 }
+
+.auth-reset {
+  display: block;
+  margin: 18px auto 0;
+  color: #deb09c;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

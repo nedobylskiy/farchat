@@ -12,12 +12,36 @@ export async function get() {
     r.onerror = () => reject(r.error);
   });
 }
-export async function put(value) {
+export async function put(value, expectedSalt) {
   const d = await db;
   return new Promise((resolve, reject) => {
     const t = d.transaction("vault", "readwrite");
-    t.objectStore("vault").put(value, "identity");
+    const store = t.objectStore("vault");
+    const read = store.get("identity");
+    read.onsuccess = () => {
+      if ((read.result?.salt ?? null) !== expectedSalt) {
+        t.abort();
+        return;
+      }
+      store.put(value, "identity");
+    };
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
+    t.onabort = () =>
+      reject(
+        Error("The local vault changed in another tab. Reload to continue."),
+      );
+  });
+}
+
+export async function reset() {
+  const d = await db;
+  await new Promise((resolve, reject) => {
+    const t = d.transaction("vault", "readwrite");
+    t.objectStore("vault").clear();
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+    t.onabort = () =>
+      reject(t.error || Error("Unable to reset the local vault."));
   });
 }

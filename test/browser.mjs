@@ -1,6 +1,7 @@
 import { chromium, expect } from "@playwright/test";
 import { createApp } from "../server/app.js";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import * as C from "../shared/crypto.js";
 const externalOrigin = process.env.BROWSER_BASE_URL;
@@ -712,6 +713,95 @@ try {
       (await app.db.models.room.findByPk(secondRoomId)).destroyed,
       true,
     );
+  // Forgotten-password reset must not require decrypting the old vault.
+  const resetting = await browser.newContext({ serviceWorkers: "block" });
+  const resetPage = await resetting.newPage();
+  await resetPage.goto(origin);
+  await expect(resetPage.locator(".auth-reset")).toHaveCount(0);
+  await unlock(resetPage);
+  await create(resetPage, "Disposable account");
+  const originalFingerprint = await fingerprint(resetPage);
+  const sibling = await resetting.newPage();
+  await sibling.goto(origin);
+  await unlock(sibling);
+  await resetPage.reload();
+  await resetPage.locator(".auth-reset").waitFor();
+  await resetPage.goto(origin + "/#i=" + "A".repeat(43));
+  await resetPage.locator(".auth-reset").click();
+  const resetDialog = resetPage.getByRole("dialog", {
+    name: "Reset account on this device",
+  });
+  await resetDialog
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(resetPage.locator(".auth-reset")).toBeVisible();
+  await expect(sibling.locator(".messenger")).toBeVisible();
+  await resetPage.locator(".auth-reset").click();
+  await resetDialog
+    .getByRole("button", { name: "Delete local account", exact: true })
+    .click();
+  await expect(resetPage.locator(".auth-submit")).toHaveText(
+    /Create vault and join chat/,
+  );
+  await expect(resetPage.locator(".auth-reset")).toHaveCount(0);
+  await expect(sibling.locator(".auth-submit")).toHaveText(
+    /Create vault \/ unlock/,
+  );
+  await expect(sibling.locator(".auth-reset")).toHaveCount(0);
+  assert.equal(
+    await resetPage.evaluate(() => history.state.pendingInvite),
+    "i:" + "A".repeat(43),
+  );
+  assert.equal(
+    await resetPage.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const request = indexedDB.open("farchat", 1);
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            const read = db.transaction("vault").objectStore("vault").getAll();
+            read.onsuccess = () => {
+              resolve(read.result.length);
+              db.close();
+            };
+          };
+        }),
+    ),
+    0,
+  );
+  await resetPage.route("**/storage-test.js", async (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: await readFile(
+        new URL("../client/storage.js", import.meta.url),
+        "utf8",
+      ),
+    }),
+  );
+  assert.equal(
+    await resetPage.evaluate(async () => {
+      const storage = await import("/storage-test.js");
+      try {
+        await storage.put({ salt: "stale-session", box: {} }, "old-vault-salt");
+        return false;
+      } catch {
+        return (await storage.get()) === undefined;
+      }
+    }),
+    true,
+    "stale saves must not resurrect a deleted vault",
+  );
+  // A new password creates fresh identities, with no old chats restored.
+  await sibling
+    .locator("input[type=password]")
+    .fill("a completely new password 456");
+  await sibling.locator(".auth-submit").click();
+  await expect(sibling.locator(".messenger")).toBeVisible();
+  await expect(sibling.locator(".chat-row")).toHaveCount(0);
+  await create(sibling, "Fresh account");
+  assert.notEqual(await fingerprint(sibling), originalFingerprint);
+  await resetting.close();
   assert.equal(
     outgoing.some(
       (body) =>
@@ -725,7 +815,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure and isolated room identities",
+    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure, isolated room identities and forgotten-password device reset",
   );
 } finally {
   await browser.close();
