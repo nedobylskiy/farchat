@@ -1,3 +1,4 @@
+import { stickerEmojiCount } from "./emoji.js";
 import {
   deviceUnlockAvailable,
   enableDeviceUnlock,
@@ -1708,7 +1709,9 @@ function App() {
                                 class=${"message-row " + (m.from === account ? "outgoing" : "incoming")}
                               >
                                 ${m.from !== account ? html`<${Avatar} seed=${m.from} small=${true} />` : null}
-                                <article class="bubble">
+                                <article
+                                  class=${"bubble" + (m.type === "text" && stickerEmojiCount(m.text) ? " emoji-sticker" : "")}
+                                >
                                   <${ReplyQuote}
                                     reply=${m.replyTo}
                                     messages=${r.messages}

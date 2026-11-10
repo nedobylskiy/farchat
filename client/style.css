@@ -1717,3 +1717,16 @@ p {
 .device-unlock-panel .auth-upload {
   margin-top: 8px;
 }
+
+.bubble.emoji-sticker {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 6px 3px 3px;
+}
+.bubble.emoji-sticker p {
+  font-size: clamp(48px, 14vw, 72px);
+  line-height: 1.2;
+  white-space: normal;
+  padding: 3px 0;
+}
