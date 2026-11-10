@@ -200,6 +200,27 @@ try {
   await expect(
     b.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeEnabled({ timeout: 15000 });
+  await expect(b.locator(".conversation-heading h1")).toHaveText(
+    "Weekend plans",
+  );
+  await details(b);
+  await b.getByRole("button", { name: /^Rename chat/ }).click();
+  await b.getByRole("textbox", { name: "Chat name" }).fill("Shared weekend");
+  await b.getByRole("button", { name: "Save name", exact: true }).click();
+  for (const page of [a, b])
+    await expect(page.locator(".conversation-heading h1")).toHaveText(
+      "Shared weekend",
+      { timeout: 15000 },
+    );
+  await details(a);
+  await a.getByRole("button", { name: /^Rename chat/ }).click();
+  await a.getByRole("textbox", { name: "Chat name" }).fill("Weekend plans");
+  await a.getByRole("button", { name: "Save name", exact: true }).click();
+  for (const page of [a, b])
+    await expect(page.locator(".conversation-heading h1")).toHaveText(
+      "Weekend plans",
+      { timeout: 15000 },
+    );
   await details(a);
   await a.getByRole("button", { name: /^About me/ }).click();
   const profileWindow = a.getByRole("dialog", {
@@ -730,6 +751,18 @@ try {
   // private credential or spending the one-time invitation again.
   await details(a);
   await a.getByRole("button", { name: /^Invite/ }).click();
+  await a
+    .getByRole("textbox", {
+      name: "Nickname for the invited participant (optional)",
+      exact: true,
+    })
+    .fill("Merry Otter");
+  await a
+    .getByRole("button", { name: "Generate invitation", exact: true })
+    .click();
+  await expect(a.getByRole("textbox", { name: "Invitation link" })).toHaveValue(
+    /#i=[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/,
+  );
   const secondLink = await a
     .getByRole("textbox", { name: "Invitation link" })
     .inputValue();
@@ -779,7 +812,7 @@ try {
   await rotate(a, 2); // Invalidate the short mapping before recovering the lost reply.
   const invalidated = await a.request.post(
     origin + "/api/invitations/resolve",
-    { data: { token: new URL(secondLink).hash.slice(3) } },
+    { data: { token: new URL(secondLink).hash.slice(3).split(".")[0] } },
   );
   assert.equal(invalidated.status(), 404);
   await b.reload();
@@ -787,6 +820,15 @@ try {
   await expect(
     b.getByRole("textbox", { name: "Message", exact: true }),
   ).toBeEnabled({ timeout: 15000 });
+  await expect(b.locator(".conversation-heading h1")).toHaveText(
+    "Design notes",
+  );
+  await details(b);
+  await b.getByRole("button", { name: /^About me/ }).click();
+  await expect(
+    b.getByRole("textbox", { name: "Nickname", exact: true }),
+  ).toHaveValue("Merry Otter");
+  await close(b);
   await a
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Before departure");
@@ -1207,7 +1249,9 @@ try {
         body.includes("Weekend plans") ||
         body.includes("Design notes") ||
         body.includes("Cosmic Elephant") ||
-        body.includes("Tea, trails and quiet chats."),
+        body.includes("Tea, trails and quiet chats.") ||
+        body.includes("Merry Otter") ||
+        body.includes("Shared weekend"),
     ),
     false,
     "chat names and profile plaintext must stay out of API requests",

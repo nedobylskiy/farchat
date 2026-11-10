@@ -136,6 +136,14 @@ export async function openAccountFile(vault, password) {
         key: room.key || null,
         members: room.members,
         claiming: Boolean(room.claiming),
+        sharedTitle:
+          room.sharedTitle &&
+          typeof room.sharedTitle.title === "string" &&
+          room.sharedTitle.title.length <= 80 &&
+          Number.isSafeInteger(room.sharedTitle.epoch) &&
+          Number.isSafeInteger(room.sharedTitle.sequence)
+            ? room.sharedTitle
+            : null,
         ownProfile: room.ownProfile || null,
         inviteTokens: Array.isArray(room.inviteTokens)
           ? room.inviteTokens.filter(

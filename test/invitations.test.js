@@ -74,3 +74,40 @@ test("short invitations bind the full signed ticket and preserve legacy links", 
     /Invalid invitation/,
   );
 });
+
+test("optional invitation nicknames are signed, encrypted and bound to a fragment-only secret", async () => {
+  const { sealInviteNickname, openInviteNickname } =
+    await import("../client/invite-nickname.js");
+  const who = await C.identity();
+  const data = {
+    v: 1,
+    id: C.id(),
+    room: C.id(),
+    issuer: await C.fingerprint(who.pub),
+    epoch: 1,
+    expires: Date.now() + 60000,
+  };
+  const sealed = await sealInviteNickname(data, "Merry Otter");
+  data.nickname = sealed.box;
+  const ticket = { data, pub: who.pub, signature: await C.sign(who, data) };
+  const token = await invitationToken(ticket),
+    link = "https://chat.example/#i=" + token + "." + sealed.secret;
+  assert.equal(shortInvitationToken(link), token);
+  const parsed = await parseInvitation(link, async (received) => {
+    assert.equal(received, token);
+    return ticket;
+  });
+  assert.equal(await openInviteNickname(link, parsed), "Merry Otter");
+  assert.equal(JSON.stringify(ticket).includes("Merry Otter"), false);
+  assert.equal(JSON.stringify(ticket).includes(sealed.secret), false);
+  await assert.rejects(
+    () => openInviteNickname("i:" + token, parsed),
+    /complete link/,
+  );
+  await assert.rejects(() =>
+    openInviteNickname("i:" + token + "." + "A".repeat(43), parsed),
+  );
+  const changed = structuredClone(ticket);
+  changed.data.nickname.cipher = "A".repeat(40);
+  await assert.rejects(() => parseInvitation(link, async () => changed));
+});

@@ -10,6 +10,7 @@ export function seedHash(seed) {
   return hash >>> 0;
 }
 export function roomTitle(id, room) {
+  if (room.sharedTitle?.title) return room.sharedTitle.title;
   if (room.title) return room.title;
   const hash = seedHash(id);
   const adjectives = [

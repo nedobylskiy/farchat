@@ -1,3 +1,4 @@
+import { sealInviteNickname, openInviteNickname } from "./invite-nickname.js";
 import { mergeVault } from "./vault-merge.js";
 import { messageQuote, ReplyQuote } from "./replies.js";
 import { VoiceRecorder, VoiceMessage } from "./voice.js";
@@ -47,6 +48,7 @@ function durableState(source = state) {
         id,
         {
           title: r.title || roomTitle(id, r),
+          sharedTitle: r.sharedTitle || null,
           ownProfile: r.ownProfile || null,
           claiming: Boolean(r.claiming),
           inviteTokens: r.inviteTokens || [],
@@ -239,7 +241,7 @@ async function send(
     context,
   );
   await api("/api/rooms/" + room, {
-    action: signal ? "signal" : "send",
+    action: type === "room-title" ? "title" : signal ? "signal" : "send",
     message: { context, box, signature: await C.sign(who, { context, box }) },
   });
   if (refresh) await poll();
@@ -436,6 +438,52 @@ async function poll() {
     }
     // Process current key before the history page, including on first join.
     if (local.key) {
+      if (data.title) {
+        const event = data.title,
+          p = event.payload;
+        if (
+          p.context?.room !== room ||
+          p.context.epoch !== local.epoch ||
+          p.context.from !== event.from ||
+          p.context.type !== "room-title" ||
+          !members[event.from] ||
+          !(await C.verify(
+            members[event.from],
+            { context: p.context, box: p.box },
+            p.signature,
+          ))
+        )
+          throw Error("Invalid shared chat title");
+        const value = await C.decrypt(C.unb64(local.key), p.box, p.context);
+        if (
+          typeof value.title !== "string" ||
+          !value.title.trim() ||
+          value.title.length > 80
+        )
+          throw Error("Invalid shared chat title");
+        if (
+          !local.sharedTitle ||
+          local.sharedTitle.epoch < local.epoch ||
+          (local.sharedTitle.epoch === local.epoch &&
+            event.id >= local.sharedTitle.sequence)
+        )
+          local.sharedTitle = {
+            title: value.title,
+            epoch: local.epoch,
+            sequence: event.id,
+          };
+      } else if (
+        local.sharedTitle?.title ||
+        (local.title && local.title !== roomTitle(room, {}))
+      ) {
+        await send(
+          "room-title",
+          { title: roomTitle(room, local) },
+          false,
+          room,
+          false,
+        );
+      }
       for (const event of data.events) {
         if (event.epoch !== local.epoch || event.kind !== "message") continue;
         const p = event.payload;
@@ -573,6 +621,7 @@ function App() {
     [modal, setModal] = useState(null),
     [name, setName] = useState(""),
     [nickname, setNickname] = useState(""),
+    [inviteNickname, setInviteNickname] = useState(""),
     [description, setDescription] = useState(""),
     [retained, setRetained] = useState({}),
     [rotationSnapshot, setRotationSnapshot] = useState(null),
@@ -892,7 +941,7 @@ function App() {
     const credential = await newCredential();
     const result = await api("/api/rooms", {}, credential);
     state.rooms[result.room] = {
-      title: title.trim().slice(0, 80),
+      title: title.trim().slice(0, 80) || roomTitle(result.room, {}),
       credential,
       epoch: 1,
       key: C.b64(C.random()),
@@ -984,6 +1033,7 @@ function App() {
           { code: "INVITE_EXPIRED" },
         );
       }
+      const invitedNickname = await openInviteNickname(raw, ticket);
       if (!local) {
         local = {
           credential: await newCredential(),
@@ -993,6 +1043,9 @@ function App() {
           messages: [],
           members: { [ticket.data.issuer]: ticket.pub },
           claiming: true,
+          ownProfile: invitedNickname
+            ? { nickname: invitedNickname, description: "" }
+            : null,
         };
         state.rooms[room] = local;
       }
@@ -1032,7 +1085,7 @@ function App() {
       finish();
     }
   }
-  async function invite() {
+  async function invite(requestedName = "") {
     if (!r.key) throw Error("No key available");
     const data = {
       v: 1,
@@ -1042,6 +1095,12 @@ function App() {
       issuer: account,
       expires: Date.now() + INVITATION_LIFETIME_MS,
     };
+    let secret = "";
+    if (requestedName.trim()) {
+      const sealed = await sealInviteNickname(data, requestedName);
+      data.nickname = sealed.box;
+      secret = "." + sealed.secret;
+    }
     const ticket = { data, pub: who.pub, signature: await C.sign(who, data) };
     const token = await invitationToken(ticket);
     const result = await api("/api/rooms/" + activeRoom, {
@@ -1054,7 +1113,8 @@ function App() {
       );
     r.inviteTokens = [...new Set([...(r.inviteTokens || []), token])];
     await save();
-    setLink(location.origin + "/#i=" + token);
+    setLink(location.origin + "/#i=" + token + secret);
+    setInviteNickname(requestedName);
     setMenuOpen(false);
     setCopied(false);
     setModal("invite");
@@ -1780,7 +1840,7 @@ function App() {
     ${
       r &&
       menuOpen &&
-      html`<${Dialog} error=${error} title="Chat details" drawer=${true} onClose=${() => setMenuOpen(false)}><div class="details-identity"><${Avatar} seed=${activeRoom}/><h2>${title}</h2><p>${Object.keys(r.members || {}).length} members · End-to-end encrypted</p></div><div class="details-actions"><button disabled=${working || !r.key} onClick=${run(invite)}><${Icon} name="link"/><span>Invite<small>Share a single-use link</small></span></button><button onClick=${() => openModal("rename")}><${Icon} name="edit"/><span>Rename chat<small>Visible only on this device</small></span></button><button disabled=${working || !r.key} onClick=${() => openModal("rotate")}><${Icon} name="rotate"/><span>Rotate key<small>Revoke access and clear old history</small></span></button><button disabled=${working} onClick=${() => openModal("profile")}><${Icon} name="info"/><span>About me<small>Edit your nickname and description</small></span></button></div>
+      html`<${Dialog} error=${error} title="Chat details" drawer=${true} onClose=${() => setMenuOpen(false)}><div class="details-identity"><${Avatar} seed=${activeRoom}/><h2>${title}</h2><p>${Object.keys(r.members || {}).length} members · End-to-end encrypted</p></div><div class="details-actions"><button disabled=${working || !r.key} onClick=${run(invite)}><${Icon} name="link"/><span>Invite<small>Share a single-use link</small></span></button><button onClick=${() => openModal("rename")}><${Icon} name="edit"/><span>Rename chat<small>Shared with everyone in this chat</small></span></button><button disabled=${working || !r.key} onClick=${() => openModal("rotate")}><${Icon} name="rotate"/><span>Rotate key<small>Revoke access and clear old history</small></span></button><button disabled=${working} onClick=${() => openModal("profile")}><${Icon} name="info"/><span>About me<small>Edit your nickname and description</small></span></button></div>
       ${(r.pending || []).map((p) => html`<section class="notice join-request"><strong>Join request · ${memberName(p.account)}</strong><code>${p.account}</code><button class="primary" disabled=${working} onClick=${run(() => approve(p))}>Verify fingerprint and share key</button></section>`)}
       <section class="details-section"><h3>Room security</h3><div class="security-status"><${Icon} name="shield"/><span>${r.key ? "Key received" : "Waiting for approval"}<small>Epoch ${r.epoch}</small></span></div><label>Your room fingerprint</label><code data-testid="own-fingerprint">${account}</code></section><section class="details-section"><h3>Members</h3>${Object.keys(
         r.members || {},
@@ -1921,9 +1981,17 @@ function App() {
                       run(async () => {
                         if (modal === "create") await create(name);
                         else {
-                          r.title =
+                          const newTitle =
                             name.trim().slice(0, 80) ||
                             roomTitle(activeRoom, {});
+                          await send(
+                            "room-title",
+                            { title: newTitle },
+                            false,
+                            activeRoom,
+                            false,
+                          );
+                          await poll();
                           await save();
                           setModal(null);
                         }
@@ -1940,8 +2008,8 @@ function App() {
                       onInput=${(e) => setName(e.target.value)}
                     />
                     <p class="field-note">
-                      This name stays in your encrypted vault. Other people can
-                      choose their own name for the chat.
+                      This name is shared with all participants using encrypted
+                      chat metadata.
                     </p>
                     <button class="primary" disabled=${working}>
                       ${working ? "Please wait…" : modal === "create" ? "Create chat" : "Save name"}
@@ -1979,6 +2047,31 @@ function App() {
                       <p>
                         One person. One use. This invitation expires in 7 days.
                       </p>
+                      <label for="invite-nickname"
+                        >Nickname for the invited participant (optional)</label
+                      >
+                      <input
+                        id="invite-nickname"
+                        maxlength="60"
+                        value=${inviteNickname}
+                        placeholder="e.g. Smiley Elephant"
+                        onInput=${(e) => {
+                          setInviteNickname(e.target.value);
+                          setLink("");
+                          setCopied(false);
+                        }}
+                      />
+                      <button
+                        class="primary"
+                        disabled=${working}
+                        onClick=${run(() => invite(inviteNickname))}
+                      >
+                        Generate invitation
+                      </button>
+                      <p class="field-note">
+                        The nickname is encrypted in the invitation and can be
+                        changed later in About me.
+                      </p>
                       <label for="invite-link">Invitation link</label
                       ><textarea
                         id="invite-link"
@@ -1986,6 +2079,7 @@ function App() {
                         value=${link}
                       /><button
                         class="primary"
+                        disabled=${working || !link}
                         onClick=${run(async () => {
                           await navigator.clipboard.writeText(link);
                           setCopied(true);

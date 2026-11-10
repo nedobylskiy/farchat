@@ -31,7 +31,9 @@ export function shortInvitationToken(raw) {
     : value.startsWith("i:")
       ? value.slice(2)
       : value;
-  return /^[-_A-Za-z0-9]{43}$/.test(token) ? token : null;
+  return /^[-_A-Za-z0-9]{43}(\.[-_A-Za-z0-9]{43})?$/.test(token)
+    ? token.split(".")[0]
+    : null;
 }
 export async function parseInvitation(raw, resolve) {
   try {

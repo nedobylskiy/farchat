@@ -33,6 +33,14 @@ export function mergeVault(base, local, remote) {
       merged.inviteTokens = [
         ...new Set([...latest.inviteTokens, ...edited.inviteTokens]),
       ];
+    if (edited.sharedTitle && latest.sharedTitle) {
+      const a = edited.sharedTitle,
+        b = latest.sharedTitle;
+      merged.sharedTitle =
+        a.epoch > b.epoch || (a.epoch === b.epoch && a.sequence > b.sequence)
+          ? structuredClone(a)
+          : structuredClone(b);
+    }
     const localSecurity = Object.fromEntries(
       security.map((field) => [field, edited[field]]),
     );

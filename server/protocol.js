@@ -201,6 +201,7 @@ export function createProtocol({ store, adminToken, signals }) {
           departure: departure?.payload || null,
           rotation: latestRotation?.payload || null,
           key: latestKey,
+          title: await t.latestEvent(room.id, "room-title", room.epoch),
           signals: signals.get(room.id),
           epoch: room.epoch,
           members: accounts.map((a) => ({ id: a.id, pub: a.pub })),
@@ -272,6 +273,11 @@ export function createProtocol({ store, adminToken, signals }) {
           d = ticket?.data;
         if (
           !d ||
+          (d.nickname !== undefined &&
+            (!d.nickname ||
+              typeof d.nickname.nonce !== "string" ||
+              typeof d.nickname.cipher !== "string" ||
+              d.nickname.cipher.length > 512)) ||
           JSON.stringify(ticket).length > 30000 ||
           (await fingerprint(ticket.pub)) !== me ||
           d.v !== 1 ||
@@ -385,7 +391,11 @@ export function createProtocol({ store, adminToken, signals }) {
         for (const e of body.envelopes) await emit("key", e, e.context.to);
         return { epoch: room.epoch };
       }
-      if (body.action === "send" || body.action === "signal") {
+      if (
+        body.action === "send" ||
+        body.action === "signal" ||
+        body.action === "title"
+      ) {
         const p = body.message,
           c = p?.context;
         if (
@@ -403,7 +413,13 @@ export function createProtocol({ store, adminToken, signals }) {
           !(await verify(account.pub, { context: c, box: p.box }, p.signature))
         )
           fail(400, "Invalid encrypted event");
-        if (body.action === "signal")
+        if (
+          body.action === "title" &&
+          (c.type !== "room-title" || p.box.cipher.length > 4096)
+        )
+          fail(400, "Invalid encrypted room title");
+        if (body.action === "title") await emit("room-title", p);
+        else if (body.action === "signal")
           t.afterCommit(() => signals.put(room.id, me, p));
         else await emit("message", p);
         return { ok: true };
