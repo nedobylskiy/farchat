@@ -43,9 +43,11 @@ try {
   }
   async function unlock(p) {
     await p.locator("input[type=password]").fill("long test password 123");
+    const hasLocalAccount = (await p.locator(".auth-reset").count()) > 0;
     await p.locator(".auth-submit").click();
-    await backup(p);
+    if (!hasLocalAccount) await backup(p);
     await p.locator(".messenger").waitFor();
+    await expect(p.locator(".account-backup")).toHaveCount(0);
     await p.waitForFunction(
       () => document.querySelector(".new-chat-button")?.disabled === false,
     );
@@ -79,8 +81,8 @@ try {
     await p.getByRole("button", { name: "New chat", exact: true }).click();
     await p.getByRole("textbox", { name: "Chat name" }).fill(title);
     await p.getByRole("button", { name: "Create chat", exact: true }).click();
-    await backup(p);
     await p.getByRole("dialog").waitFor({ state: "hidden" });
+    await expect(p.locator(".account-backup")).toHaveCount(0);
     await expect(p.locator(".conversation-heading h1")).toHaveText(title);
     await expect(
       p.getByRole("textbox", { name: "Message", exact: true }),
@@ -863,7 +865,8 @@ try {
     .locator("input[type=password]")
     .fill("a completely new password 456");
   await restoredPage.locator(".auth-submit").click();
-  await backup(restoredPage);
+  await restoredPage.locator(".messenger").waitFor();
+  await expect(restoredPage.locator(".account-backup")).toHaveCount(0);
   await restoredPage
     .getByRole("button", { name: "Open Fresh account", exact: true })
     .click();
@@ -899,7 +902,8 @@ try {
     .locator("input[type=password]")
     .fill("a completely new password 456");
   await restoredPage.locator(".auth-submit").click();
-  await backup(restoredPage);
+  await restoredPage.locator(".messenger").waitFor();
+  await expect(restoredPage.locator(".account-backup")).toHaveCount(0);
   await restoredPage
     .getByRole("button", { name: "Open Fresh account", exact: true })
     .click();
@@ -919,12 +923,10 @@ try {
     vault: 1,
   });
   await restoredPage.reload();
-  await restoredPage
-    .getByLabel("Account file", { exact: true })
-    .setInputFiles({
-      ...accountUpload,
-      buffer: Buffer.from(JSON.stringify(interruptedSnapshot)),
-    });
+  await restoredPage.getByLabel("Account file", { exact: true }).setInputFiles({
+    ...accountUpload,
+    buffer: Buffer.from(JSON.stringify(interruptedSnapshot)),
+  });
   await restoredPage.locator(".account-replace input").check();
   await restoredPage
     .locator("input[type=password]")
@@ -937,7 +939,8 @@ try {
     .locator("input[type=password]")
     .fill("a completely new password 456");
   await restoredPage.locator(".auth-submit").click();
-  await backup(restoredPage);
+  await restoredPage.locator(".messenger").waitFor();
+  await expect(restoredPage.locator(".account-backup")).toHaveCount(0);
   await restoredPage
     .getByRole("button", { name: "Open Fresh account", exact: true })
     .click();

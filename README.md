@@ -23,7 +23,7 @@ If you forget the local vault password, choose **Forgot password? Reset this dev
 
 ## Encrypted account files
 
-After unlocking or creating a vault, download the encrypted account file and continue to the messenger. Creating a chat also prompts for a fresh download, so its new room identity is included. Use **Download account** in the chat-list footer at any time to update the copy. A new empty vault has no chat keys yet; its initial file alone cannot restore chats created later.
+The encrypted account download step appears automatically only when a new local vault is first initialized. Unlocking an existing vault, importing an account file and creating chats open the messenger directly. Use **Download account** in the chat-list footer at any time to update the copy. A new empty vault has no chat keys yet; its initial file alone cannot restore chats created later.
 
 At sign-in, choose **Upload account file** and enter the password used when that file was downloaded. Restore against the same server deployment. Import happens entirely on the device: files and passwords are never uploaded. If a local vault already exists, explicitly confirm replacing it; the import does not merge accounts. The file must decrypt and pass validation before any local data is changed. Other tabs reload after replacement, and the imported local vault receives a fresh salt so stale writes cannot overwrite it. Pending invitations continue after import.
 

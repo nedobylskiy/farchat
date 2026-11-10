@@ -691,7 +691,7 @@ function App() {
     setPassword("");
     setHasVault(true);
     setBackupDownloaded(false);
-    setBackupStep(true);
+    setBackupStep(!stored);
     setUnlocked(true);
     activeRoom = Object.keys(state.rooms)[0] || "";
     if (importedAccount) {
@@ -767,8 +767,6 @@ function App() {
     followBottom.current = true;
     await save();
     await poll();
-    setBackupDownloaded(false);
-    setBackupStep(true);
   }
   function clearInvitation(expected) {
     if (typeof expected === "string" && incoming && incoming !== expected)
