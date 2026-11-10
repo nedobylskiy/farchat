@@ -1,3 +1,6 @@
+import { mergeVault } from "./vault-merge.js";
+import { messageQuote, ReplyQuote } from "./replies.js";
+import { VoiceRecorder, VoiceMessage } from "./voice.js";
 import {
   accountFile,
   parseAccountFile,
@@ -34,11 +37,13 @@ let legacyIdentity,
 let redraw = () => {};
 let incoming = readInvitation();
 let joining = null;
-async function save() {
-  const expectedSalt = persistedSalt;
-  const durable = {
+let vaultBase = { rooms: {} },
+  vaultNonce = null,
+  vaultQueue = Promise.resolve();
+function durableState(source = state) {
+  return {
     rooms: Object.fromEntries(
-      Object.entries(state.rooms).map(([id, r]) => [
+      Object.entries(source.rooms).map(([id, r]) => [
         id,
         {
           title: r.title || roomTitle(id, r),
@@ -55,18 +60,109 @@ async function save() {
       ]),
     ),
   };
-  await storage.put(
-    {
-      salt: C.b64(salt),
-      box: await C.encrypt(
-        vaultKey,
-        { ...(legacyIdentity ? { who: legacyIdentity } : {}), state: durable },
-        { vault: 1 },
-      ),
-    },
-    expectedSalt,
+}
+function queueVault(task) {
+  const result = vaultQueue.then(task);
+  vaultQueue = result.catch(() => {});
+  return result;
+}
+function applyVault(durable) {
+  state.rooms = Object.fromEntries(
+    Object.entries(durable.rooms).map(([id, room]) => {
+      const old = state.rooms[id];
+      if (!old) return [id, { ...room, cursor: 0, messages: [], profiles: {} }];
+      const changedKey = old.epoch !== room.epoch || old.key !== room.key;
+      Object.assign(old, room, { cursor: old.cursor, messages: old.messages });
+      if (changedKey)
+        Object.assign(old, {
+          cursor: 0,
+          messages: [],
+          profiles: {},
+          lastProfileSent: 0,
+        });
+      return [id, old];
+    }),
   );
-  persistedSalt = C.b64(salt);
+  if (activeRoom && !state.rooms[activeRoom]) activeRoom = "";
+  redraw();
+}
+async function readVault(stored) {
+  if (!stored || stored.salt !== persistedSalt) {
+    location.reload();
+    throw Error("The account was reset or replaced in another window.");
+  }
+  const value = await C.decrypt(vaultKey, stored.box, { vault: 1 });
+  for (const room of Object.values(value.state.rooms)) {
+    if (!room.credential && value.who)
+      room.credential = {
+        identity: value.who,
+        account: await C.fingerprint(value.who.pub),
+      };
+  }
+  return durableState(value.state);
+}
+function synchronizeVault() {
+  return queueVault(async () => {
+    if (!vaultKey) return;
+    const stored = await storage.get();
+    if (stored?.box?.nonce === vaultNonce && stored?.salt === persistedSalt)
+      return;
+    const remote = await readVault(stored);
+    const visible = mergeVault(vaultBase, durableState(), remote);
+    vaultBase = structuredClone(remote);
+    vaultNonce = stored.box.nonce;
+    applyVault(visible);
+  });
+}
+function save({ replace = false } = {}) {
+  return queueVault(async () => {
+    const local = structuredClone(durableState()),
+      base = structuredClone(vaultBase);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const stored = await storage.get();
+      if ((stored?.salt ?? null) !== persistedSalt)
+        throw Error(
+          "The account changed in another window. Reload to continue.",
+        );
+      const remote = replace
+        ? { rooms: {} }
+        : stored?.box.nonce === vaultNonce
+          ? vaultBase
+          : stored
+            ? await readVault(stored)
+            : { rooms: {} };
+      const merged = replace ? local : mergeVault(base, local, remote);
+      const nonce = stored?.box.nonce ?? null;
+      if (replace || !stored || C.canonical(merged) !== C.canonical(remote)) {
+        const next = {
+          salt: C.b64(salt),
+          box: await C.encrypt(
+            vaultKey,
+            {
+              ...(legacyIdentity ? { who: legacyIdentity } : {}),
+              state: merged,
+            },
+            { vault: 1 },
+          ),
+        };
+        try {
+          await storage.put(next, persistedSalt, nonce);
+        } catch (error) {
+          if (error.code === "VAULT_CONFLICT") continue;
+          throw error;
+        }
+        persistedSalt = next.salt;
+        vaultNonce = next.box.nonce;
+        const channel = new BroadcastChannel("farchat-device");
+        channel.postMessage({ type: "vault-updated", from: deviceSession });
+        channel.close();
+      } else vaultNonce = nonce;
+      vaultBase = structuredClone(merged);
+      applyVault(mergeVault(local, durableState(), merged));
+      return;
+    }
+    throw Error("The account is busy in another window. Please try again.");
+  });
 }
 async function api(path, body, credential) {
   const room = path.match(/^\/api\/rooms\/([\w-]+)/)?.[1];
@@ -466,6 +562,9 @@ function App() {
     [pendingInvite, setPendingInvite] = useState(incoming),
     [error, setError] = useState(""),
     [drafts, setDrafts] = useState({}),
+    [voice, setVoice] = useState(null),
+    [voiceVersion, setVoiceVersion] = useState(0),
+    [replyDrafts, setReplyDrafts] = useState({}),
     [link, setLink] = useState(""),
     [working, setWorking] = useState(false),
     [search, setSearch] = useState(""),
@@ -487,6 +586,15 @@ function App() {
     composerInput = useRef(),
     followBottom = useRef(true),
     previousRoom = useRef("");
+  const currentVoice =
+    voice?.room === activeRoom && voice.epoch === state.rooms[activeRoom]?.epoch
+      ? voice
+      : null;
+  const replyDraft =
+    replyDrafts[activeRoom]?.epoch === state.rooms[activeRoom]?.epoch &&
+    state.rooms[activeRoom]?.key
+      ? replyDrafts[activeRoom]
+      : null;
   const text = drafts[activeRoom] || "";
   const setText = (value) =>
     setDrafts((previous) => ({ ...previous, [activeRoom]: value }));
@@ -511,10 +619,25 @@ function App() {
   useEffect(() => {
     const channel = new BroadcastChannel("farchat-device");
     channel.onmessage = (event) => {
-      if (event.data?.type === "reset" && event.data.from !== deviceSession)
-        location.reload();
+      if (event.data?.from === deviceSession) return;
+      if (event.data?.type === "reset") location.reload();
+      if (event.data?.type === "vault-updated") {
+        if (vaultKey)
+          synchronizeVault().catch((error) => redraw(error.message));
+        else storage.get().then((value) => setHasVault(Boolean(value)));
+      }
     };
-    return () => channel.close();
+    const refresh = () => {
+      if (vaultKey && document.visibilityState === "visible")
+        synchronizeVault().catch((error) => redraw(error.message));
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      channel.close();
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, []);
   useEffect(() => {
     storage
@@ -566,6 +689,19 @@ function App() {
   }, [unlocked]);
   const r = state.rooms[activeRoom];
   const { identity: who, account } = r?.credential || {};
+  useLayoutEffect(() => {
+    setVoice(null);
+    setReplyDrafts((previous) =>
+      Object.fromEntries(
+        Object.entries(previous).filter(
+          ([room, reply]) =>
+            reply &&
+            state.rooms[room]?.key &&
+            state.rooms[room].epoch === reply.epoch,
+        ),
+      ),
+    );
+  }, [activeRoom, r?.epoch, r?.key, backupStep]);
   useLayoutEffect(() => {
     const input = composerInput.current;
     if (input) {
@@ -642,6 +778,7 @@ function App() {
     if (password.length < 12)
       throw Error("Use a password with at least 12 characters");
     const existing = await storage.get();
+    vaultNonce = existing?.box.nonce ?? null;
     if (importedAccount && existing && !replaceAccount)
       throw Error(
         "Confirm replacing the account on this device before importing.",
@@ -680,7 +817,8 @@ function App() {
       }
     }
     vaultKey = candidateKey;
-    await save();
+    vaultBase = structuredClone(durableState());
+    await save({ replace: Boolean(importedAccount) });
     if (importedAccount) {
       const channel = new BroadcastChannel("farchat-device");
       channel.postMessage({ type: "reset", from: deviceSession });
@@ -708,8 +846,9 @@ function App() {
         }
       }
     }
-    if (pendingInvite) {
-      await join(pendingInvite);
+    const invitation = readInvitation() || incoming || pendingInvite;
+    if (invitation) {
+      await join(invitation);
       return;
     }
     await poll();
@@ -1056,15 +1195,56 @@ function App() {
     setModal(null);
     setMenuOpen(true);
   }
+  function selectReply(message) {
+    setReplyDrafts((previous) => ({
+      ...previous,
+      [activeRoom]: {
+        id: message.id,
+        from: message.from,
+        quote: messageQuote(message),
+        epoch: r.epoch,
+      },
+    }));
+    composerInput.current?.focus();
+  }
+  function jumpToMessage(message) {
+    const row = Array.from(
+      messageList.current?.querySelectorAll(".message-row") || [],
+    ).find(
+      (element) => element.dataset.message === message.from + ":" + message.id,
+    );
+    row?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  async function sendWithReply(type, value, target = activeRoom) {
+    const selected = replyDrafts[target];
+    const reply =
+      selected?.epoch === state.rooms[target]?.epoch ? selected : null;
+    await send(
+      type,
+      {
+        ...value,
+        ...(reply
+          ? { replyTo: { id: reply.id, from: reply.from, quote: reply.quote } }
+          : {}),
+      },
+      false,
+      target,
+    );
+    if (reply)
+      setReplyDrafts((previous) =>
+        previous[target] === selected
+          ? { ...previous, [target]: null }
+          : previous,
+      );
+  }
   async function file(e) {
     const room = activeRoom;
     const f = e.target.files[0];
     if (!f) return;
     if (f.size > 4 * 1024 * 1024) throw Error("Maximum file size: 4 MiB");
-    await send(
+    await sendWithReply(
       "file",
       { name: f.name, data: C.b64(await f.arrayBuffer()) },
-      false,
       room,
     );
     e.target.value = "";
@@ -1282,7 +1462,7 @@ function App() {
                   <${Avatar} seed=${id} /><span class="chat-row-copy"
                     ><strong>${roomTitle(id, room)}</strong
                     ><span
-                      >${last ? (last.type === "file" ? "Attachment · " + last.name : last.type === "text" ? last.text : "Encrypted signal") : room.key ? "A private conversation" : "Waiting for approval"}</span
+                      >${last ? (last.type === "file" ? "Attachment · " + last.name : last.type === "voice" ? "Voice message" : last.type === "text" ? last.text : "Encrypted signal") : room.key ? "A private conversation" : "Waiting for approval"}</span
                     ></span
                   >${room.pending?.length ? html`<span class="request-count">${room.pending.length}</span>` : html`<${Icon} name="lock" />`}
                 </button>`;
@@ -1387,36 +1567,49 @@ function App() {
                             (m) =>
                               html`<div
                                 key=${m.from + ":" + m.id}
+                                data-message=${m.from + ":" + m.id}
                                 class=${"message-row " + (m.from === account ? "outgoing" : "incoming")}
                               >
                                 ${m.from !== account ? html`<${Avatar} seed=${m.from} small=${true} />` : null}
                                 <article class="bubble">
+                                  <${ReplyQuote}
+                                    reply=${m.replyTo}
+                                    messages=${r.messages}
+                                    author=${typeof m.replyTo?.from === "string" ? (m.replyTo.from === account ? "You" : profileFor(r, m.replyTo.from).nickname) : "Message"}
+                                    onJump=${jumpToMessage}
+                                  />
                                   <span class="message-author"
                                     >${m.from === account ? "You" : profileFor(r, m.from).nickname}</span
                                   >${
-                                    m.type === "file"
-                                      ? html`<button
-                                          class="attachment-message"
-                                          aria-label=${"Download " + m.name}
-                                          onClick=${() => download(m)}
-                                        >
-                                          <span class="attachment-icon"
-                                            ><${Icon} name="download" /></span
-                                          ><span
-                                            ><strong>${m.name}</strong
-                                            ><small
-                                              >Encrypted attachment ·
-                                              Download</small
-                                            ></span
+                                    m.type === "voice"
+                                      ? html`<${VoiceMessage}
+                                          data=${m.data}
+                                          mime=${m.mime}
+                                        />`
+                                      : m.type === "file"
+                                        ? html`<button
+                                            class="attachment-message"
+                                            aria-label=${"Download " + m.name}
+                                            onClick=${() => download(m)}
                                           >
-                                        </button>`
-                                      : html`<p>
-                                          ${m.type === "text" ? m.text : "Signal: " + m.type}
-                                        </p>`
+                                            <span class="attachment-icon"
+                                              ><${Icon} name="download" /></span
+                                            ><span
+                                              ><strong>${m.name}</strong
+                                              ><small
+                                                >Encrypted attachment ·
+                                                Download</small
+                                              ></span
+                                            >
+                                          </button>`
+                                        : html`<p>
+                                            ${m.type === "text" ? m.text : "Signal: " + m.type}
+                                          </p>`
                                   }<span class="message-meta"
                                     >${Number.isFinite(m.sentAt) ? html`<time datetime=${new Date(m.sentAt).toISOString()}>${new Date(m.sentAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>` : null}${m.from === account ? html`<span title="Stored on the server"><${Icon} name="check" /></span>` : null}</span
                                   >
                                 </article>
+                                ${m.from !== account && html`<button type="button" class="message-reply icon-button" aria-label="Reply to message" title="Reply" disabled=${working || !r.key} onClick=${() => selectReply(m)}><${Icon} name="reply" /></button>`}
                               </div>`,
                           )} `
                       : html`<div class="thread-empty">
@@ -1454,13 +1647,40 @@ function App() {
                 onSubmit=${(e) => {
                   e.preventDefault();
                   if (working || !r.key) return;
+                  if (currentVoice) {
+                    if (currentVoice.stage !== "ready") return;
+                    const recording = currentVoice;
+                    run(async () => {
+                      const data = C.b64(await recording.blob.arrayBuffer());
+                      if (
+                        !state.rooms[recording.room]?.key ||
+                        state.rooms[recording.room].epoch !== recording.epoch
+                      )
+                        throw Error(
+                          "Chat keys changed. Please record your message again.",
+                        );
+                      followBottom.current = true;
+                      await sendWithReply(
+                        "voice",
+                        {
+                          data,
+                          mime: recording.mime,
+                          duration: recording.duration,
+                        },
+                        recording.room,
+                      );
+                      setVoice(null);
+                      setVoiceVersion((value) => value + 1);
+                    })();
+                    return;
+                  }
                   const target = activeRoom,
                     original = text;
                   run(async () => {
                     const value = original.trim();
                     if (value) {
                       followBottom.current = true;
-                      await send("text", { text: value }, false, target);
+                      await sendWithReply("text", { text: value }, target);
                       setDrafts((previous) => ({
                         ...previous,
                         [target]:
@@ -1470,37 +1690,75 @@ function App() {
                   })();
                 }}
               >
-                <div class="composer-field">
-                  <label
-                    class=${"attach-button " + (!r.key ? "disabled" : "")}
-                    title="Attach a file"
-                    ><${Icon} name="attach" /><input
-                      aria-label="Attach a file"
-                      type="file"
+                <div class="composer-content">
+                  ${
+                    replyDraft &&
+                    html`<div class="reply-draft" aria-label="Reply preview">
+                      <div>
+                        <strong
+                          >Replying to
+                          ${replyDraft.from === account ? "yourself" : profileFor(r, replyDraft.from).nickname}</strong
+                        ><span>${replyDraft.quote}</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="icon-button"
+                        aria-label="Cancel reply"
+                        title="Cancel reply"
+                        disabled=${working}
+                        onClick=${() => setReplyDrafts((previous) => ({ ...previous, [activeRoom]: null }))}
+                      >
+                        <${Icon} name="close" />
+                      </button>
+                    </div>`
+                  }
+                  <div class="composer-field">
+                    ${
+                      !currentVoice &&
+                      html`<label
+                          class=${"attach-button " + (!r.key ? "disabled" : "")}
+                          title="Attach a file"
+                          ><${Icon} name="attach" /><input
+                            aria-label="Attach a file"
+                            type="file"
+                            disabled=${working || !r.key}
+                            onChange=${(e) => run(() => file(e))()} /></label
+                        ><textarea
+                          ref=${composerInput}
+                          rows="1"
+                          aria-label="Message"
+                          placeholder=${r.key ? "Write a message…" : "Waiting for approval…"}
+                          maxlength="20000"
+                          value=${text}
+                          onInput=${(e) => setText(e.target.value)}
+                          disabled=${!r.key}
+                          onKeyDown=${(e) => {
+                            if (
+                              e.key === "Enter" &&
+                              !e.shiftKey &&
+                              !e.isComposing
+                            ) {
+                              e.preventDefault();
+                              e.currentTarget.form.requestSubmit();
+                            }
+                          }}
+                        />`
+                    }
+                    <${VoiceRecorder}
+                      key=${activeRoom + ":" + r.epoch + ":" + Boolean(r.key) + ":" + voiceVersion}
+                      room=${activeRoom}
+                      epoch=${r.epoch}
                       disabled=${working || !r.key}
-                      onChange=${(e) => run(() => file(e))()} /></label
-                  ><textarea
-                    ref=${composerInput}
-                    rows="1"
-                    aria-label="Message"
-                    placeholder=${r.key ? "Write a message…" : "Waiting for approval…"}
-                    maxlength="20000"
-                    value=${text}
-                    onInput=${(e) => setText(e.target.value)}
-                    disabled=${!r.key}
-                    onKeyDown=${(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-                        e.preventDefault();
-                        e.currentTarget.form.requestSubmit();
-                      }
-                    }}
-                  />
+                      onChange=${setVoice}
+                      onError=${setError}
+                    />
+                  </div>
                 </div>
                 <button
                   class="send-button"
                   aria-label="Send"
                   title="Send message"
-                  disabled=${working || !r.key || !text.trim()}
+                  disabled=${working || !r.key || (currentVoice ? currentVoice.stage !== "ready" : !text.trim())}
                 >
                   <${Icon} name="send" />
                 </button>

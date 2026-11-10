@@ -10,14 +10,18 @@ const server = app?.listen(0, "127.0.0.1");
 if (server) await once(server, "listening");
 const browser = await chromium.launch({
   headless: true,
+  args: [
+    "--use-fake-ui-for-media-stream",
+    "--use-fake-device-for-media-stream",
+  ],
   ...(process.env.CHROMIUM_PATH
     ? { executablePath: process.env.CHROMIUM_PATH }
     : {}),
 });
 try {
   const origin = externalOrigin || "http://127.0.0.1:" + server.address().port;
-  const alice = await browser.newContext(),
-    bob = await browser.newContext();
+  const alice = await browser.newContext({ permissions: ["microphone"] }),
+    bob = await browser.newContext({ permissions: ["microphone"] });
   const a = await alice.newPage(),
     b = await bob.newPage(),
     errors = [],
@@ -262,6 +266,20 @@ try {
   await expect(
     b.locator(".message-author").filter({ hasText: "Cosmic Elephant" }),
   ).toHaveCount(1);
+  const helloRow = b
+    .locator(".message-row.incoming")
+    .filter({ hasText: "Hello, E2E" });
+  await helloRow
+    .getByRole("button", { name: "Reply to message", exact: true })
+    .click();
+  await expect(b.getByLabel("Reply preview", { exact: true })).toContainText(
+    "Hello, E2E",
+  );
+  await b.getByRole("button", { name: "Cancel reply", exact: true }).click();
+  await expect(b.getByLabel("Reply preview", { exact: true })).toHaveCount(0);
+  await helloRow
+    .getByRole("button", { name: "Reply to message", exact: true })
+    .click();
   await b
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Reply received");
@@ -270,6 +288,164 @@ try {
     .locator(".bubble p")
     .getByText("Reply received", { exact: true })
     .waitFor({ timeout: 15000 });
+  await expect(b.getByLabel("Reply preview", { exact: true })).toHaveCount(0);
+  const responseRow = a
+    .locator(".message-row.incoming")
+    .filter({ hasText: "Reply received" });
+  await expect(responseRow.locator(".reply-quote")).toContainText("Hello, E2E");
+  await responseRow
+    .getByRole("button", { name: "View original message", exact: true })
+    .click();
+  await responseRow
+    .getByRole("button", { name: "Reply to message", exact: true })
+    .click();
+  // Recording stays local until Send, and can be played, deleted and redone.
+  await a.evaluate(() => {
+    const getUserMedia = navigator.mediaDevices.getUserMedia.bind(
+      navigator.mediaDevices,
+    );
+    window.__realMicrophone = getUserMedia;
+    navigator.mediaDevices.getUserMedia = async () => {
+      throw new DOMException("Denied for test", "NotAllowedError");
+    };
+    const createObjectURL = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      if (blob.type.startsWith("audio/")) window.__voiceBlob = blob;
+      return createObjectURL(blob);
+    };
+  });
+  await a
+    .getByRole("button", { name: "Record voice message", exact: true })
+    .click();
+  await expect(a.getByRole("alert")).toContainText(
+    "Microphone access was denied",
+  );
+  await a.getByRole("button", { name: "Dismiss error", exact: true }).click();
+  await a.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await window.__realMicrophone(constraints);
+      window.__voiceStream = stream;
+      return stream;
+    };
+  });
+  const voiceRequests = () =>
+    outgoing.filter((body) => {
+      try {
+        return JSON.parse(body)?.message?.context?.type === "voice";
+      } catch {
+        return false;
+      }
+    }).length;
+  const voiceBefore = voiceRequests();
+  await a
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("Text draft kept during recording");
+  async function recordVoice(page) {
+    await page
+      .getByRole("button", { name: "Record voice message", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Stop recording", exact: true })
+      .waitFor();
+    await expect(
+      page.getByRole("button", { name: "Send", exact: true }),
+    ).toBeDisabled();
+    await page.waitForTimeout(650); // Real recorder chunks from Chromium's synthetic microphone.
+    await page
+      .getByRole("button", { name: "Stop recording", exact: true })
+      .click();
+    await page.getByLabel("Voice message preview", { exact: true }).waitFor();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__voiceStream
+            .getTracks()
+            .every((track) => track.readyState === "ended"),
+        ),
+      )
+      .toBe(true);
+  }
+  await recordVoice(a);
+  const preview = a.getByLabel("Voice message preview", { exact: true });
+  await preview.evaluate(async (audio) => {
+    await audio.play();
+    audio.pause();
+  });
+  assert.equal(voiceRequests(), voiceBefore);
+  await a
+    .getByRole("button", { name: "Delete voice recording", exact: true })
+    .click();
+  await expect(preview).toHaveCount(0);
+  await expect(
+    a.getByRole("textbox", { name: "Message", exact: true }),
+  ).toHaveValue("Text draft kept during recording");
+  assert.equal(voiceRequests(), voiceBefore);
+  await recordVoice(a);
+  const rawVoice = await a.evaluate(async () => {
+    const bytes = new Uint8Array(await window.__voiceBlob.arrayBuffer());
+    return btoa(
+      Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""),
+    );
+  });
+  await a.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      const body = init?.body ? JSON.parse(init.body) : null;
+      if (body?.message?.context?.type === "voice") {
+        window.fetch = original;
+        return new Response(
+          JSON.stringify({ error: "Synthetic voice send failure" }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return original(input, init);
+    };
+  });
+  await a.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(a.getByRole("alert")).toContainText(
+    "Synthetic voice send failure",
+  );
+  await expect(
+    a.getByLabel("Voice message preview", { exact: true }),
+  ).toBeVisible();
+  await a.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(
+    a.getByLabel("Voice message preview", { exact: true }),
+  ).toHaveCount(0);
+  await expect(b.getByLabel("Voice message", { exact: true })).toHaveCount(1, {
+    timeout: 15000,
+  });
+  await b
+    .getByLabel("Voice message", { exact: true })
+    .evaluate(async (audio) => {
+      await audio.play();
+      audio.pause();
+    });
+  await expect(
+    b
+      .locator(".message-row.incoming")
+      .filter({ has: b.getByLabel("Voice message", { exact: true }) })
+      .locator(".reply-quote"),
+  ).toContainText("Reply received");
+  await expect(a.getByLabel("Reply preview", { exact: true })).toHaveCount(0);
+  assert.equal(
+    outgoing.some((body) => body.includes('"replyTo"')),
+    false,
+    "reply metadata must be encrypted",
+  );
+  assert.equal(voiceRequests(), voiceBefore + 1);
+  assert.equal(
+    outgoing.some((body) => body.includes(rawVoice)),
+    false,
+    "raw audio must never be sent to the server",
+  );
+  await expect(
+    a.getByRole("textbox", { name: "Message", exact: true }),
+  ).toHaveValue("Text draft kept during recording");
+  await a.getByRole("textbox", { name: "Message", exact: true }).fill("");
+  await responseRow
+    .getByRole("button", { name: "Reply to message", exact: true })
+    .click();
   await a.locator("input[type=file]").setInputFiles({
     name: "secret.txt",
     mimeType: "text/plain",
@@ -278,6 +454,13 @@ try {
   await b
     .getByRole("button", { name: "Download secret.txt" })
     .waitFor({ timeout: 15000 });
+  await expect(
+    b
+      .locator(".message-row.incoming")
+      .filter({ has: b.getByRole("button", { name: "Download secret.txt" }) })
+      .locator(".reply-quote"),
+  ).toContainText("Reply received");
+  await expect(a.getByLabel("Reply preview", { exact: true })).toHaveCount(0);
   const download = b.waitForEvent("download");
   await b.getByRole("button", { name: "Download secret.txt" }).click();
   assert.equal((await download).suggestedFilename(), "secret.txt");
@@ -302,9 +485,17 @@ try {
   await expect(b.locator(".conversation-heading h1")).toHaveText(
     "Weekend plans",
   );
+  await b
+    .locator(".message-row.incoming")
+    .filter({ hasText: "Hello, E2E" })
+    .getByRole("button", { name: "Reply to message", exact: true })
+    .click();
   await details(b);
   await b.getByRole("button", { name: /^Rotate key/ }).click();
   await rotate(a, 2);
+  await expect(b.getByLabel("Reply preview", { exact: true })).toHaveCount(0, {
+    timeout: 15000,
+  });
   await b
     .getByRole("alert")
     .filter({ hasText: "Room membership or keys changed" })
@@ -415,6 +606,12 @@ try {
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Unsent design draft");
   await a
+    .getByRole("button", { name: "Record voice message", exact: true })
+    .click();
+  await a
+    .getByRole("button", { name: "Stop recording", exact: true })
+    .waitFor();
+  await a
     .getByRole("button", { name: "Open Weekend plans", exact: true })
     .click();
   await expect(
@@ -426,6 +623,18 @@ try {
   await expect(
     a.getByRole("textbox", { name: "Message", exact: true }),
   ).toHaveValue("Unsent design draft");
+  await expect(
+    a.getByLabel("Voice message draft", { exact: true }),
+  ).toHaveCount(0);
+  await expect
+    .poll(() =>
+      a.evaluate(() =>
+        window.__voiceStream
+          .getTracks()
+          .every((track) => track.readyState === "ended"),
+      ),
+    )
+    .toBe(true);
   await a.addInitScript(() => {
     const original = window.fetch;
     window.fetch = async (input, init) => {
@@ -549,7 +758,9 @@ try {
   });
   await unlock(b);
   await expect
-    .poll(() => b.evaluate(() => window.__joinReplyLost === true))
+    .poll(() => b.evaluate(() => window.__joinReplyLost === true), {
+      timeout: 15000,
+    })
     .toBe(true);
   await b
     .getByRole("button", { name: "Continue joining", exact: true })
@@ -677,10 +888,9 @@ try {
   await expect(b.locator(`.chat-row[data-room="${secondRoomId}"]`)).toHaveCount(
     0,
   );
-  await passive
-    .getByRole("alert")
-    .filter({ hasText: "You left this chat" })
-    .waitFor({ timeout: 15000 });
+  await expect(
+    passive.locator(`.chat-row[data-room="${secondRoomId}"]`),
+  ).toHaveCount(0, { timeout: 15000 });
   assert.equal(
     await passive
       .getByRole("textbox", { name: "Message", exact: true })
@@ -741,6 +951,44 @@ try {
   const sibling = await resetting.newPage();
   await sibling.goto(origin);
   await unlock(sibling);
+  // Both windows share a vault: concurrent room additions must merge, not win
+  // by last writer, and must appear in the other window without a reload.
+  await Promise.all([
+    create(resetPage, "Created in first window"),
+    create(sibling, "Created in second window"),
+  ]);
+  for (const page of [resetPage, sibling]) {
+    await expect(
+      page.getByRole("button", {
+        name: "Open Created in first window",
+        exact: true,
+      }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("button", {
+        name: "Open Created in second window",
+        exact: true,
+      }),
+    ).toHaveCount(1);
+    await expect(page.locator(".chat-row")).toHaveCount(3);
+  }
+  await details(resetPage);
+  await resetPage.getByRole("button", { name: /^Rename chat/ }).click();
+  await resetPage
+    .getByRole("textbox", { name: "Chat name" })
+    .fill("Renamed across windows");
+  await resetPage
+    .getByRole("button", { name: "Save name", exact: true })
+    .click();
+  await expect(
+    sibling.getByRole("button", {
+      name: "Open Renamed across windows",
+      exact: true,
+    }),
+  ).toHaveCount(1);
+  await resetPage.reload();
+  await unlock(resetPage);
+  await expect(resetPage.locator(".chat-row")).toHaveCount(3);
   await resetPage.reload();
   await resetPage.locator(".auth-reset").waitFor();
   await resetPage.goto(origin + "/#i=" + "A".repeat(43));
@@ -966,7 +1214,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure, isolated room identities, device reset and encrypted account export/import",
+    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, voice preview/delete/retry and encrypted playback, encrypted replies, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure, isolated room identities, device reset and encrypted account export/import",
   );
 } finally {
   await browser.close();

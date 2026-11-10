@@ -21,6 +21,20 @@ Pending invitations survive a refresh in the same tab via browser history state;
 
 If you forget the local vault password, choose **Forgot password? Reset this device** on the unlock screen and confirm **Delete local account**. This clears this site's encrypted vault in the current browser, including every local room identity, private key and saved profile, and reloads other open tabs. Stale tabs cannot save the deleted vault again. The reset preserves a pending invitation in the current tab, so you can create a new vault and continue joining. It does not leave rooms or delete server-side encrypted history. Old chat access cannot be restored by setting a new password; ask a participant for a fresh invitation.
 
+## Multiple windows on one device
+
+Windows in the same browser share the encrypted IndexedDB vault. A small BroadcastChannel notification prompts other unlocked windows to reload its encrypted contents; focus/visibility checks also recover missed notifications. No key, room ID or plaintext profile is placed in the notification. Local changes are merged against the last observed snapshot, and an atomic nonce comparison prevents concurrent writes from silently replacing each other. Independent new chats and local name/profile edits are retained, newer key epochs win over stale state, and removed chats cannot be resurrected by an old window. Unchanged polling snapshots are not rewritten. Separate browsers/devices still use their own account-file snapshots.
+
+## Replies
+
+A small reply button beside each incoming message selects it for a response. The composer shows the quoted text (or a voice/attachment label), with a cancel button. Send a text, voice message or file to include the reply. Reply drafts are isolated between rooms, cleared after a successful send, and discarded when their room keys change or the room is removed. The quoted message ID, room-local sender fingerprint and a short excerpt are inside the encrypted payload; the server sees no quote metadata. Received replies show a quote above the message, and tapping it scrolls to the original when it is loaded.
+
+## Voice messages
+
+Use the microphone button in the composer to record a voice message. Stop to preview it in the input area, listen before sending, or delete it and record again. Audio is sent only when you press **Send**; any typed text draft is kept separately. Incoming voice messages play inside message bubbles without autoplay. Microphone permission is requested only when recording starts and requires HTTPS (or localhost).
+
+Recording uses the browser's built-in MediaRecorder with supported WebM/Opus, Ogg/Opus or MP4 audio, with a two-minute recording limit and a 4 MiB size limit. Microphone tracks are stopped after recording, cancellation or navigation; previews and playback object URLs are released on removal. Changing rooms, locking, leaving or changing encryption epochs discards an unsent recording. Recordings are held only in memory until sent, use the same signed AES-GCM group encryption as files, and are never uploaded as plaintext. The backend transports the extensible `voice` message type over the existing HTTPS API; no audio service or additional library is required.
+
 ## Encrypted account files
 
 The encrypted account download step appears automatically only when a new local vault is first initialized. Unlocking an existing vault, importing an account file and creating chats open the messenger directly. Use **Download account** in the chat-list footer at any time to update the copy. A new empty vault has no chat keys yet; its initial file alone cannot restore chats created later.

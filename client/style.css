@@ -1596,3 +1596,102 @@ p {
   font-size: 12px;
   color: #8faa92;
 }
+
+.voice-draft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.voice-draft audio {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+}
+.voice-recording {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #d8baa9;
+  padding: 8px 0;
+}
+.voice-delete {
+  color: #deb09c;
+}
+.voice-record {
+  flex: 0 0 auto;
+}
+.voice-message {
+  display: block;
+  width: min(280px, 55vw);
+  max-width: 100%;
+  height: 40px;
+  margin: 8px 0;
+}
+
+.composer-content {
+  flex: 1;
+  min-width: 0;
+}
+.message-reply {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 28px;
+  padding: 4px;
+  color: #88a891;
+  opacity: 0.7;
+  margin-bottom: 5px;
+}
+.message-reply:hover {
+  opacity: 1;
+}
+.message-reply .icon {
+  width: 17px;
+  height: 17px;
+}
+.reply-draft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--mint);
+  margin-bottom: 8px;
+  border-radius: 4px;
+  background: #ffffff05;
+}
+.reply-draft > div {
+  flex: 1;
+  min-width: 0;
+}
+.reply-draft strong,
+.reply-quote strong {
+  display: block;
+  color: var(--mint);
+  font-size: 11px;
+  margin-bottom: 3px;
+}
+.reply-draft span,
+.reply-quote span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #a5bcae;
+}
+.reply-quote {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border-left: 2px solid #b6e7cc99;
+  background: #00000015;
+  padding: 7px 9px;
+  border-radius: 4px;
+  text-align: left;
+  margin-bottom: 8px;
+}
+.reply-quote:disabled {
+  opacity: 1;
+  cursor: default;
+}

@@ -12,14 +12,19 @@ export async function get() {
     r.onerror = () => reject(r.error);
   });
 }
-export async function put(value, expectedSalt) {
+export async function put(value, expectedSalt, expectedNonce = null) {
   const d = await db;
   return new Promise((resolve, reject) => {
+    let conflict;
     const t = d.transaction("vault", "readwrite");
     const store = t.objectStore("vault");
     const read = store.get("identity");
     read.onsuccess = () => {
-      if ((read.result?.salt ?? null) !== expectedSalt) {
+      if ((read.result?.salt ?? null) !== expectedSalt)
+        conflict = "VAULT_REPLACED";
+      else if ((read.result?.box?.nonce ?? null) !== expectedNonce)
+        conflict = "VAULT_CONFLICT";
+      if (conflict) {
         t.abort();
         return;
       }
@@ -29,7 +34,10 @@ export async function put(value, expectedSalt) {
     t.onerror = () => reject(t.error);
     t.onabort = () =>
       reject(
-        Error("The local vault changed in another tab. Reload to continue."),
+        Object.assign(
+          Error("The local vault changed in another tab. Reload to continue."),
+          { code: conflict },
+        ),
       );
   });
 }
