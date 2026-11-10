@@ -28,9 +28,23 @@ try {
       if (r.url().includes("/api/")) outgoing.push(r.postData() || "");
     });
   }
+  async function backup(p) {
+    await p.locator(".account-backup").waitFor();
+    const download = p.waitForEvent("download");
+    await p
+      .getByRole("button", { name: "Download encrypted account", exact: true })
+      .click();
+    const file = await download;
+    await p
+      .getByRole("button", { name: "Continue to chats", exact: true })
+      .click();
+    await p.locator(".account-backup").waitFor({ state: "hidden" });
+    return file;
+  }
   async function unlock(p) {
     await p.locator("input[type=password]").fill("long test password 123");
     await p.locator(".auth-submit").click();
+    await backup(p);
     await p.locator(".messenger").waitFor();
     await p.waitForFunction(
       () => document.querySelector(".new-chat-button")?.disabled === false,
@@ -65,6 +79,7 @@ try {
     await p.getByRole("button", { name: "New chat", exact: true }).click();
     await p.getByRole("textbox", { name: "Chat name" }).fill(title);
     await p.getByRole("button", { name: "Create chat", exact: true }).click();
+    await backup(p);
     await p.getByRole("dialog").waitFor({ state: "hidden" });
     await expect(p.locator(".conversation-heading h1")).toHaveText(title);
     await expect(
@@ -797,10 +812,143 @@ try {
     .locator("input[type=password]")
     .fill("a completely new password 456");
   await sibling.locator(".auth-submit").click();
+  await backup(sibling);
   await expect(sibling.locator(".messenger")).toBeVisible();
   await expect(sibling.locator(".chat-row")).toHaveCount(0);
   await create(sibling, "Fresh account");
   assert.notEqual(await fingerprint(sibling), originalFingerprint);
+  // Export a real room, then restore its identity and catch up after rotation.
+  const savedFingerprint = await fingerprint(sibling);
+  await sibling
+    .getByRole("button", { name: "Download account", exact: true })
+    .click();
+  const exported = await backup(sibling);
+  const accountText = await readFile(await exported.path(), "utf8");
+  assert.equal(accountText.includes("Fresh account"), false);
+  const accountUpload = {
+    name: "farchat-account.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(accountText),
+  };
+  await rotate(sibling, 2);
+  const restoredContext = await browser.newContext();
+  const restoredPage = await restoredContext.newPage();
+  await restoredPage.goto(origin);
+  await restoredPage
+    .getByLabel("Account file", { exact: true })
+    .setInputFiles({ ...accountUpload, buffer: Buffer.from("not a backup") });
+  await expect(restoredPage.getByRole("alert")).toContainText(
+    "Invalid or unsupported",
+  );
+  await restoredPage
+    .getByLabel("Account file", { exact: true })
+    .setInputFiles(accountUpload);
+  await expect(restoredPage.locator(".auth-submit")).toHaveText(
+    "Unlock account file",
+  );
+  await restoredPage
+    .locator("input[type=password]")
+    .fill("a wrong file password");
+  await restoredPage.locator(".auth-submit").click();
+  await expect(restoredPage.getByRole("alert")).toContainText(
+    "Unable to open this account file",
+  );
+  await expect(
+    restoredPage.getByRole("button", {
+      name: "Forgot password? Reset this device",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await restoredPage
+    .locator("input[type=password]")
+    .fill("a completely new password 456");
+  await restoredPage.locator(".auth-submit").click();
+  await backup(restoredPage);
+  await restoredPage
+    .getByRole("button", { name: "Open Fresh account", exact: true })
+    .click();
+  assert.equal(await fingerprint(restoredPage), savedFingerprint);
+  await details(restoredPage);
+  await restoredPage.getByText("Epoch 2", { exact: true }).waitFor();
+  await close(restoredPage);
+  await restoredPage
+    .getByRole("textbox", { name: "Message", exact: true })
+    .fill("Restored with the same room identity");
+  await restoredPage.getByRole("button", { name: "Send", exact: true }).click();
+  await sibling
+    .locator(".bubble p")
+    .getByText("Restored with the same room identity", { exact: true })
+    .waitFor();
+  // Replacing an existing vault requires consent and a correct file password.
+  await restoredPage.reload();
+  await restoredPage
+    .getByLabel("Account file", { exact: true })
+    .setInputFiles(accountUpload);
+  await expect(
+    restoredPage.locator(".account-replace input"),
+  ).not.toBeChecked();
+  await restoredPage
+    .locator("input[type=password]")
+    .fill("a completely new password 456");
+  await restoredPage.locator(".auth-submit").click();
+  await expect(restoredPage.locator(".account-backup")).toHaveCount(0);
+  await restoredPage
+    .getByRole("button", { name: "Cancel file import", exact: true })
+    .click();
+  await restoredPage
+    .locator("input[type=password]")
+    .fill("a completely new password 456");
+  await restoredPage.locator(".auth-submit").click();
+  await backup(restoredPage);
+  await restoredPage
+    .getByRole("button", { name: "Open Fresh account", exact: true })
+    .click();
+  assert.equal(await fingerprint(restoredPage), savedFingerprint);
+  const interruptedSnapshot = JSON.parse(accountText);
+  const snapshotKey = await C.passwordKey(
+    "a completely new password 456",
+    C.unb64(interruptedSnapshot.vault.salt),
+  );
+  const snapshotData = await C.decrypt(
+    snapshotKey,
+    interruptedSnapshot.vault.box,
+    { vault: 1 },
+  );
+  Object.values(snapshotData.state.rooms)[0].claiming = true;
+  interruptedSnapshot.vault.box = await C.encrypt(snapshotKey, snapshotData, {
+    vault: 1,
+  });
+  await restoredPage.reload();
+  await restoredPage
+    .getByLabel("Account file", { exact: true })
+    .setInputFiles({
+      ...accountUpload,
+      buffer: Buffer.from(JSON.stringify(interruptedSnapshot)),
+    });
+  await restoredPage.locator(".account-replace input").check();
+  await restoredPage
+    .locator("input[type=password]")
+    .fill("another wrong password");
+  await restoredPage.locator(".auth-submit").click();
+  await expect(restoredPage.getByRole("alert")).toContainText(
+    "Unable to open this account file",
+  );
+  await restoredPage
+    .locator("input[type=password]")
+    .fill("a completely new password 456");
+  await restoredPage.locator(".auth-submit").click();
+  await backup(restoredPage);
+  await restoredPage
+    .getByRole("button", { name: "Open Fresh account", exact: true })
+    .click();
+  assert.equal(await fingerprint(restoredPage), savedFingerprint);
+  await details(restoredPage);
+  await restoredPage.getByText("Epoch 2", { exact: true }).waitFor();
+  await close(restoredPage);
+  await expect(
+    restoredPage.getByRole("textbox", { name: "Message", exact: true }),
+  ).toBeEnabled();
+  await restoredContext.close();
   await resetting.close();
   assert.equal(
     outgoing.some(
@@ -815,7 +963,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure, isolated room identities and forgotten-password device reset",
+    "PASS: E2E chat, attachments, offline rotations/revocation, local titles, stable avatars, mobile navigation, independent scrolling, pinned composer, drafts, profile privacy/persistence, checkbox revocation, stale selections, automatic invitations, wrong-password recovery, refresh/lost-response recovery, seven-day links, secure leave, automatic rekey, final-member closure, isolated room identities, device reset and encrypted account export/import",
   );
 } finally {
   await browser.close();

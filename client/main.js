@@ -1,3 +1,9 @@
+import {
+  accountFile,
+  parseAccountFile,
+  openAccountFile,
+  MAX_ACCOUNT_FILE_BYTES,
+} from "./account-file.js";
 import { invitationToken } from "../shared/invitation-token.js";
 import { h, render } from "preact";
 import { useState, useEffect, useLayoutEffect, useRef } from "preact/hooks";
@@ -17,6 +23,7 @@ import {
 } from "./invitations.js";
 import { Avatar, Icon, roomTitle, memberName } from "./ui.js";
 const html = htm.bind(h);
+const deviceSession = C.id();
 let legacyIdentity,
   vaultKey,
   persistedSalt = null,
@@ -451,6 +458,10 @@ function Dialog({ title, drawer = false, onClose, children, error }) {
 function App() {
   const [unlocked, setUnlocked] = useState(false),
     [password, setPassword] = useState(""),
+    [backupStep, setBackupStep] = useState(false),
+    [backupDownloaded, setBackupDownloaded] = useState(false),
+    [importedAccount, setImportedAccount] = useState(null),
+    [replaceAccount, setReplaceAccount] = useState(false),
     [hasVault, setHasVault] = useState(null),
     [pendingInvite, setPendingInvite] = useState(incoming),
     [error, setError] = useState(""),
@@ -470,6 +481,7 @@ function App() {
     [copied, setCopied] = useState(false),
     [showJump, setShowJump] = useState(false),
     [, tick] = useState(0);
+  const accountInput = useRef();
   const pendingRuns = useRef(0);
   const messageList = useRef(),
     composerInput = useRef(),
@@ -499,7 +511,8 @@ function App() {
   useEffect(() => {
     const channel = new BroadcastChannel("farchat-device");
     channel.onmessage = (event) => {
-      if (event.data === "reset") location.reload();
+      if (event.data?.type === "reset" && event.data.from !== deviceSession)
+        location.reload();
     };
     return () => channel.close();
   }, []);
@@ -530,20 +543,22 @@ function App() {
     if (e) setError(e);
     tick((n) => n + 1);
   };
-  const run = (fn) => async () => {
-    pendingRuns.current++;
-    setWorking(true);
-    setError("");
-    try {
-      await fn();
-      redraw();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      pendingRuns.current--;
-      setWorking(pendingRuns.current > 0);
-    }
-  };
+  const run =
+    (fn, preserveError = false) =>
+    async () => {
+      pendingRuns.current++;
+      setWorking(true);
+      if (!preserveError) setError("");
+      try {
+        await fn();
+        redraw();
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        pendingRuns.current--;
+        setWorking(pendingRuns.current > 0);
+      }
+    };
   useEffect(() => {
     if (!unlocked) return;
     const timer = setInterval(poll, 2500);
@@ -564,7 +579,14 @@ function App() {
       setShowJump(false);
     }
     previousRoom.current = activeRoom;
-  }, [activeRoom, r?.messages.length, mobileThread, unlocked, text]);
+  }, [
+    activeRoom,
+    r?.messages.length,
+    mobileThread,
+    unlocked,
+    backupStep,
+    text,
+  ]);
   useEffect(() => {
     if (!r) {
       setMenuOpen(false);
@@ -619,11 +641,23 @@ function App() {
   async function unlock() {
     if (password.length < 12)
       throw Error("Use a password with at least 12 characters");
-    const stored = await storage.get();
-    persistedSalt = stored?.salt ?? null;
+    const existing = await storage.get();
+    if (importedAccount && existing && !replaceAccount)
+      throw Error(
+        "Confirm replacing the account on this device before importing.",
+      );
+    const stored = importedAccount?.vault || existing;
+    persistedSalt = existing?.salt ?? null;
     salt = stored ? C.unb64(stored.salt) : C.random(16);
-    const candidateKey = await C.passwordKey(password, salt);
-    if (stored) {
+    let candidateKey;
+    if (importedAccount) {
+      const restored = await openAccountFile(stored, password);
+      salt = C.random(16);
+      candidateKey = await C.passwordKey(password, salt);
+      state = restored.state;
+      legacyIdentity = undefined;
+    } else candidateKey = await C.passwordKey(password, salt);
+    if (stored && !importedAccount) {
       let v;
       try {
         v = await C.decrypt(candidateKey, stored.box, { vault: 1 });
@@ -647,20 +681,71 @@ function App() {
     }
     vaultKey = candidateKey;
     await save();
+    if (importedAccount) {
+      const channel = new BroadcastChannel("farchat-device");
+      channel.postMessage({ type: "reset", from: deviceSession });
+      channel.close();
+    }
+    setImportedAccount(null);
+    setReplaceAccount(false);
     setPassword("");
     setHasVault(true);
+    setBackupDownloaded(false);
+    setBackupStep(true);
     setUnlocked(true);
     activeRoom = Object.keys(state.rooms)[0] || "";
+    if (importedAccount) {
+      // A snapshot may have been saved while a successful one-time claim lost
+      // its reply. The restored credential can recover without the original URL.
+      for (const [id, local] of Object.entries(state.rooms)) {
+        if (!local.claiming) continue;
+        try {
+          await api("/api/rooms/" + id);
+          local.claiming = false;
+          await save();
+        } catch (error) {
+          if (error.status !== 403 && error.status !== 404) throw error;
+        }
+      }
+    }
     if (pendingInvite) {
       await join(pendingInvite);
       return;
     }
     await poll();
   }
+  async function chooseAccountFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (file.size > MAX_ACCOUNT_FILE_BYTES)
+      throw Error("Maximum account file size: 16 MiB.");
+    const vault = parseAccountFile(await file.text());
+    setImportedAccount({ vault, name: file.name });
+    setReplaceAccount(false);
+    setPassword("");
+    setError("");
+  }
+  async function downloadAccount() {
+    await save();
+    const vault = await storage.get();
+    if (!vault || vault.salt !== C.b64(salt))
+      throw Error("The local account changed. Reload to continue.");
+    const url = URL.createObjectURL(
+      new Blob([accountFile(vault)], { type: "application/json" }),
+    );
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download =
+      "farchat-account-" + new Date().toISOString().slice(0, 10) + ".json";
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setBackupDownloaded(true);
+  }
   async function resetDevice() {
     await storage.reset();
     const channel = new BroadcastChannel("farchat-device");
-    channel.postMessage("reset");
+    channel.postMessage({ type: "reset", from: deviceSession });
     channel.close();
     location.reload();
   }
@@ -682,6 +767,8 @@ function App() {
     followBottom.current = true;
     await save();
     await poll();
+    setBackupDownloaded(false);
+    setBackupStep(true);
   }
   function clearInvitation(expected) {
     if (typeof expected === "string" && incoming && incoming !== expected)
@@ -994,6 +1081,39 @@ function App() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  if (unlocked && backupStep)
+    return html`<div class="auth-shell account-backup">
+      <div class="auth-brand"><${Icon} name="chat" /> FarChat</div>
+      <section class="auth-card">
+        <div class="auth-emblem"><${Icon} name="shield" /></div>
+        <h1>Save your account.</h1>
+        <p>
+          Download your encrypted account file. It is protected by the password
+          you just entered. You will need both the file and that password to
+          restore your chats on another device.
+        </p>
+        <p>
+          ${Object.keys(state.rooms).length ? "This copy includes your current chat identities, keys and saved profiles." : "No chats yet. Download a new copy after creating or joining chats to include their keys."}
+          Download a fresh copy after joining chats or rotating keys. Messages
+          and attachments stay on the server.
+        </p>
+        ${error && html`<p role="alert" class="error">${error}</p>`}
+        <button
+          class="primary auth-submit"
+          disabled=${working}
+          onClick=${run(downloadAccount, true)}
+        >
+          Download encrypted account
+        </button>
+        <button
+          class="auth-submit backup-continue"
+          disabled=${working || !backupDownloaded}
+          onClick=${() => setBackupStep(false)}
+        >
+          Continue to chats
+        </button>
+      </section>
+    </div>`;
   if (!unlocked)
     return html`<div class="auth-shell">
       <div class="auth-brand"><${Icon} name="chat" /> FarChat</div>
@@ -1002,7 +1122,7 @@ function App() {
         <span class="eyebrow">A LITTLE SPACE OF YOUR OWN</span>
         <h1>Your conversations.<br />Just between you.</h1>
         <p>
-          ${pendingInvite ? "You have a chat invitation. Create or unlock your local vault to continue automatically. This password protects keys on this device; it is not a chat password." : "Unlock your private messenger. Your keys stay on this device, protected by your password."}
+          ${importedAccount ? "Enter the password that protects your account file. The file is decrypted only on this device." : pendingInvite ? "You have a chat invitation. Create or unlock your local vault to continue automatically. This password protects keys on this device; it is not a chat password." : "Unlock your private messenger. Your keys stay on this device, protected by your password."}
         </p>
         ${error && html`<p role="alert" class="error">${error}</p>`}
         <form
@@ -1011,7 +1131,8 @@ function App() {
             run(unlock)();
           }}
         >
-          <label for="vault-password">Local vault password</label
+          <label for="vault-password"
+            >${importedAccount ? "Account file password" : "Local vault password"}</label
           ><input
             id="vault-password"
             type="password"
@@ -1021,12 +1142,45 @@ function App() {
             value=${password}
             onInput=${(e) => setPassword(e.target.value)}
             required
-          /><button class="primary auth-submit" disabled=${working}>
-            ${working ? "Please wait…" : pendingInvite ? (hasVault ? "Unlock and join chat" : "Create vault and join chat") : hasVault ? "Unlock messenger" : "Create vault / unlock"}<${Icon}
+          />
+          ${importedAccount && html`<p class="account-file-name">Selected file: ${importedAccount.name}</p>`}
+          ${importedAccount && hasVault && html`<label class="account-replace"><input type="checkbox" checked=${replaceAccount} onChange=${(e) => setReplaceAccount(e.target.checked)} required />Replace the account on this device. Local chat keys not present in this file will be lost.</label>`}
+          <button class="primary auth-submit" disabled=${working}>
+            ${working ? "Please wait…" : importedAccount ? "Unlock account file" : pendingInvite ? (hasVault ? "Unlock and join chat" : "Create vault and join chat") : hasVault ? "Unlock messenger" : "Create vault / unlock"}<${Icon}
               name="back"
             />
           </button>
         </form>
+        <input
+          ref=${accountInput}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          aria-label="Account file"
+          onChange=${(e) => run(() => chooseAccountFile(e))()}
+        />
+        <button
+          class="auth-upload"
+          disabled=${working}
+          onClick=${() => accountInput.current.click()}
+        >
+          Upload account file
+        </button>
+        ${
+          importedAccount &&
+          html`<button
+            class="auth-upload"
+            disabled=${working}
+            onClick=${() => {
+              setImportedAccount(null);
+              setReplaceAccount(false);
+              setPassword("");
+              setError("");
+            }}
+          >
+            Cancel file import
+          </button>`
+        }
         ${
           hasVault &&
           html`<button
@@ -1152,6 +1306,17 @@ function App() {
           disabled=${working}
         >
           <${Icon} name="link" />Join by link</button
+        ><button
+          class="icon-button"
+          aria-label="Download account"
+          title="Download encrypted account"
+          disabled=${working}
+          onClick=${() => {
+            setBackupDownloaded(false);
+            setBackupStep(true);
+          }}
+        >
+          <${Icon} name="download" /></button
         ><button
           class="icon-button"
           aria-label="Lock"

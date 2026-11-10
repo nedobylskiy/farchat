@@ -21,6 +21,16 @@ Pending invitations survive a refresh in the same tab via browser history state;
 
 If you forget the local vault password, choose **Forgot password? Reset this device** on the unlock screen and confirm **Delete local account**. This clears this site's encrypted vault in the current browser, including every local room identity, private key and saved profile, and reloads other open tabs. Stale tabs cannot save the deleted vault again. The reset preserves a pending invitation in the current tab, so you can create a new vault and continue joining. It does not leave rooms or delete server-side encrypted history. Old chat access cannot be restored by setting a new password; ask a participant for a fresh invitation.
 
+## Encrypted account files
+
+After unlocking or creating a vault, download the encrypted account file and continue to the messenger. Creating a chat also prompts for a fresh download, so its new room identity is included. Use **Download account** in the chat-list footer at any time to update the copy. A new empty vault has no chat keys yet; its initial file alone cannot restore chats created later.
+
+At sign-in, choose **Upload account file** and enter the password used when that file was downloaded. Restore against the same server deployment. Import happens entirely on the device: files and passwords are never uploaded. If a local vault already exists, explicitly confirm replacing it; the import does not merge accounts. The file must decrypt and pass validation before any local data is changed. Other tabs reload after replacement, and the imported local vault receives a fresh salt so stale writes cannot overwrite it. Pending invitations continue after import.
+
+Files contain a versioned AES-256-GCM encrypted vault with PBKDF2-SHA-256 (600,000 iterations), including room-specific identities, current epoch keys, local chat titles and saved own profiles. No password or plaintext chat metadata appears in the file. Import checks the format, size (16 MiB maximum), authenticated ciphertext, room data, identity fingerprints and signing keys. Cached messages and remote profiles are discarded and retrieved through authenticated server access instead.
+
+Each file is a snapshot. Download a new copy after creating/joining chats, rotating keys or changing saved profiles. Restoring a retained identity from an older file can catch up through the server's rotation notices and key envelopes; revocation or emergency deletion still applies. A file cannot recover a forgotten password. Downloaded snapshots retain the keys they contained at export; rotation cannot erase those copies remotely. Deleting the local vault does not delete downloaded copies. Keep them private and use a strong password.
+
 ## Short invitation links
 
 New links use `https://your-host/#i=<43-character-token>`: only 47 characters after the origin, roughly 90–100 characters on a typical Workers hostname. The previous `#invite=...` format embedded JSON containing invitation data, the issuer's public signing/DH/post-quantum keys, and Ed25519 + ML-DSA signatures, then base64-encoded that JSON. That was approximately 12,000 characters. **Neither format contains the chat's epoch key or any private key.**

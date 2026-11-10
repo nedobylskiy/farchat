@@ -1565,11 +1565,34 @@ p {
   font-size: 12px;
 }
 
-.auth-reset {
+.auth-reset,
+.auth-upload {
   display: block;
   margin: 18px auto 0;
   color: #deb09c;
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.backup-continue {
+  margin-top: 14px;
+  justify-content: center;
+}
+.account-backup .auth-card > .auth-submit {
+  margin-top: 20px;
+}
+.auth-card .account-replace {
+  display: flex;
+  gap: 10px;
+  line-height: 1.6;
+}
+.auth-card .account-replace input {
+  width: auto;
+  flex: 0 0 auto;
+}
+.account-file-name {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: #8faa92;
 }
