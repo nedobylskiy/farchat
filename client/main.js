@@ -1,3 +1,4 @@
+import { requestJSON } from "./request.js";
 import {
   STICKERS,
   STICKER_PACK,
@@ -199,15 +200,12 @@ async function api(path, body, credential) {
       }),
     );
   }
-  const r = await fetch(path, {
+  return requestJSON(path, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
   });
-  const value = await r.json();
-  if (!r.ok) throw Object.assign(Error(value.error), { status: r.status });
-  return value;
 }
 async function newCredential() {
   const identity = await C.identity(),
@@ -845,6 +843,7 @@ function App() {
     setMenuOpen(false);
     followBottom.current = true;
     showThread();
+    redraw();
     await poll();
   }
   function backToChats() {
@@ -1592,7 +1591,10 @@ function App() {
                   class=${"chat-row " + (activeRoom === id ? "selected" : "")}
                   aria-label=${"Open " + roomTitle(id, room)}
                   aria-pressed=${activeRoom === id}
-                  onClick=${run(() => openRoom(id))}
+                  onClick=${() => {
+                    setError("");
+                    openRoom(id).catch((error) => setError(error.message));
+                  }}
                 >
                   <${Avatar} seed=${id} /><span class="chat-row-copy"
                     ><strong>${roomTitle(id, room)}</strong
@@ -2012,7 +2014,7 @@ function App() {
     ${
       r &&
       menuOpen &&
-      html`<${Dialog} error=${error} title="Chat details" drawer=${true} onClose=${() => setMenuOpen(false)}><div class="details-identity"><${Avatar} seed=${activeRoom}/><h2>${title}</h2><p>${Object.keys(r.members || {}).length} members · End-to-end encrypted</p></div><div class="details-actions"><button disabled=${working || !r.key} onClick=${run(invite)}><${Icon} name="link"/><span>Invite<small>Share a single-use link</small></span></button><button onClick=${() => openModal("rename")}><${Icon} name="edit"/><span>Rename chat<small>Shared with everyone in this chat</small></span></button><button disabled=${working || !r.key} onClick=${() => openModal("rotate")}><${Icon} name="rotate"/><span>Rotate key<small>Revoke access and clear old history</small></span></button><button disabled=${working} onClick=${() => openModal("profile")}><${Icon} name="info"/><span>About me<small>Edit your nickname and description</small></span></button></div>
+      html`<${Dialog} error=${error} title="Chat details" drawer=${true} onClose=${() => setMenuOpen(false)}><div class="details-identity"><${Avatar} seed=${activeRoom}/><h2>${title}</h2><p>${Object.keys(r.members || {}).length} members · End-to-end encrypted</p></div>${working ? html`<p class="details-status" role="status">Completing the current action…</p>` : !r.key ? html`<p class="details-status" role="status">Waiting for the chat encryption key…</p>` : null}<div class="details-actions" aria-busy=${working}><button disabled=${working || !r.key} onClick=${run(invite)}><${Icon} name="link"/><span>Invite<small>Share a single-use link</small></span></button><button onClick=${() => openModal("rename")}><${Icon} name="edit"/><span>Rename chat<small>Shared with everyone in this chat</small></span></button><button disabled=${working || !r.key} onClick=${() => openModal("rotate")}><${Icon} name="rotate"/><span>Rotate key<small>Revoke access and clear old history</small></span></button><button disabled=${working} onClick=${() => openModal("profile")}><${Icon} name="info"/><span>About me<small>Edit your nickname and description</small></span></button></div>
       ${(r.pending || []).map((p) => html`<section class="notice join-request"><strong>Join request · ${memberName(p.account)}</strong><code>${p.account}</code><button class="primary" disabled=${working} onClick=${run(() => approve(p))}>Verify fingerprint and share key</button></section>`)}
       <section class="details-section"><h3>Room security</h3><div class="security-status"><${Icon} name="shield"/><span>${r.key ? "Key received" : "Waiting for approval"}<small>Epoch ${r.epoch}</small></span></div><label>Your room fingerprint</label><code data-testid="own-fingerprint">${account}</code></section><section class="details-section"><h3>Members</h3>${Object.keys(
         r.members || {},

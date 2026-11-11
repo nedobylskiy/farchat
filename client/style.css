@@ -1801,3 +1801,10 @@ p {
   font-size: 11px;
   color: #a5bcae;
 }
+
+.details-status {
+  padding: 8px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
